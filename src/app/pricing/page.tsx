@@ -3,26 +3,31 @@ import { Footer } from "@/components/Footer";
 import { PricingClient } from "@/components/PricingClient";
 import { getCurrentUser } from "@/lib/auth";
 import { getProviderCapabilities } from "@/lib/config";
+import { FEDAPAY_OFFERS, getFedaPayConfig } from "@/lib/fedapay";
 import { PLANS, CREDIT_COSTS } from "@/lib/plans";
 
 export default async function PricingPage() {
   const user = await getCurrentUser();
   const caps = getProviderCapabilities();
+  const fedaCfg = getFedaPayConfig();
+  const creditPacks = [FEDAPAY_OFFERS.pack_25, FEDAPAY_OFFERS.pack_100];
 
   return (
     <div className="flex min-h-screen flex-col bg-[#07090f]">
       <Navbar user={user} />
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-14 sm:px-6">
         <div className="mx-auto mb-12 max-w-2xl text-center">
-          <h1 className="text-4xl font-extrabold text-white">Tarifs & abonnements</h1>
+          <h1 className="text-4xl font-extrabold text-white">Tarifs & packs vidéo</h1>
           <p className="mt-3 text-slate-400">
-            Choisissez l’offre adaptée à votre volume de campagnes. Coût estimé avant chaque génération et protection anti-double débit.
+            Payez à la vidéo ou par abonnement mensuel via Mobile Money (MTN / Moov) ou carte bancaire avec FedaPay.
           </p>
         </div>
 
         <PricingClient
           plans={Object.values(PLANS)}
+          creditPacks={creditPacks}
           currentPlan={user?.plan ?? null}
+          hasFedaPay={fedaCfg.configured}
           hasStripe={caps.hasStripe}
           isLoggedIn={Boolean(user)}
         />
