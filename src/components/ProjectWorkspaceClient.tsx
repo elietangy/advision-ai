@@ -20,6 +20,12 @@ import {
   Info,
 } from "lucide-react";
 import { AD_STYLES, CREDIT_COSTS, MUSIC_TRACKS } from "@/lib/plans";
+import {
+  buildUgcPrompt,
+  UGC_ACTION_PRESETS,
+  UGC_CHARACTER_PRESETS,
+  UGC_SETTING_PRESETS,
+} from "@/lib/ai/digen-adapter";
 import type {
   AdScript,
   AdStyle,
@@ -99,6 +105,9 @@ export function ProjectWorkspaceClient({
   const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(initialProject.customAudioUrl ?? null);
   const [recording, setRecording] = useState(false);
   const [recorderRef, setRecorderRef] = useState<MediaRecorder | null>(null);
+  const [ugcCharacter, setUgcCharacter] = useState<string>(UGC_CHARACTER_PRESETS[0].id);
+  const [ugcAction, setUgcAction] = useState<string>(UGC_ACTION_PRESETS[0].id);
+  const [ugcSetting, setUgcSetting] = useState<string>(UGC_SETTING_PRESETS[0].id);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
@@ -219,6 +228,28 @@ export function ProjectWorkspaceClient({
       showToast("ok", "Audio personnalisé retiré (retour à la musique intégrée).");
     } catch {
       showToast("err", "Impossible de retirer l’audio.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleGenerateAiVoiceOver() {
+    setBusy("tts");
+    try {
+      const res = await fetch(`/api/projects/${project.id}/voiceover`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ voiceGender }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erreur voix off IA.");
+      setCustomAudioUrl(data.audioUrl);
+      showToast(
+        "ok",
+        `Voix off IA générée (${data.voiceName}) ! Cliquez sur « Générer ma vidéo » pour l’intégrer au MP4.`
+      );
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "Erreur voix off IA.");
     } finally {
       setBusy(null);
     }
@@ -1038,6 +1069,19 @@ export function ProjectWorkspaceClient({
               )}
 
               <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleGenerateAiVoiceOver}
+                  disabled={Boolean(busy)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-4 py-2 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50"
+                >
+                  {busy === "tts" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  Générer la voix off IA (depuis le script)
+                </button>
                 <label className="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800">
                   Importer un fichier audio (MP3/WAV/M4A)
                   <input
@@ -1064,6 +1108,70 @@ export function ProjectWorkspaceClient({
                   {recording ? "Arrêter & enregistrer la voix" : "Enregistrer ma voix au micro"}
                 </button>
               </div>
+            </div>
+
+            <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-3">
+              <div>
+                <p className="text-sm font-bold text-white">
+                  Studio Personnage UGC (Digen AI)
+                </p>
+                <p className="text-xs text-emerald-100/80">
+                  Choisis un personnage qui manipule ton produit, copie le prompt UGC prêt pour Digen AI (~50–100 FCFA / vidéo), puis ajoute ta voix off Gemini ci-dessus.
+                </p>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <select
+                  value={ugcCharacter}
+                  onChange={(e) => setUgcCharacter(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                >
+                  {UGC_CHARACTER_PRESETS.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={ugcAction}
+                  onChange={(e) => setUgcAction(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                >
+                  {UGC_ACTION_PRESETS.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={ugcSetting}
+                  onChange={(e) => setUgcSetting(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                >
+                  {UGC_SETTING_PRESETS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const p = buildUgcPrompt({
+                    productName: productName || project.title,
+                    characterId: ugcCharacter,
+                    actionId: ugcAction,
+                    settingId: ugcSetting,
+                    aspectRatio,
+                  });
+                  await navigator.clipboard.writeText(p);
+                  showToast("ok", "Prompt UGC Digen AI copié ! Colle-le dans digen.ai avec ta photo produit.");
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-600/25 px-4 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-600/35"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copier le prompt UGC Digen AI
+              </button>
             </div>
 
             <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-4 text-sm">

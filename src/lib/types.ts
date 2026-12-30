@@ -151,7 +151,7 @@ export interface ProviderCapabilities {
   hasExternalVideoAI: boolean;
   videoProvider: "runway" | "kling" | "local_ffmpeg";
   hasTTS: boolean;
-  ttsProvider: "elevenlabs" | "openai" | "none";
+  ttsProvider: "elevenlabs" | "openai" | "gemini" | "none";
   hasFFmpeg: boolean;
   hasStripe: boolean;
   hasS3: boolean;

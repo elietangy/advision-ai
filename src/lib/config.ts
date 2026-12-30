@@ -57,6 +57,7 @@ export function getProviderCapabilities(): ProviderCapabilities {
   const hasElevenLabs =
     ttsEnv === "elevenlabs" && Boolean(process.env.ELEVENLABS_API_KEY?.trim());
   const hasOpenAITTS = ttsEnv === "openai" && hasOpenAI;
+  const hasGeminiTTS = hasGemini;
 
   const hasFFmpeg = Boolean(getFFmpegPath());
   const hasStripe = Boolean(process.env.STRIPE_SECRET_KEY?.trim());
@@ -74,8 +75,14 @@ export function getProviderCapabilities(): ProviderCapabilities {
     scriptProvider: visionProvider,
     hasExternalVideoAI,
     videoProvider: hasRunway ? "runway" : hasKling ? "kling" : "local_ffmpeg",
-    hasTTS: hasElevenLabs || hasOpenAITTS,
-    ttsProvider: hasElevenLabs ? "elevenlabs" : hasOpenAITTS ? "openai" : "none",
+    hasTTS: hasElevenLabs || hasOpenAITTS || hasGeminiTTS,
+    ttsProvider: hasElevenLabs
+      ? "elevenlabs"
+      : hasOpenAITTS
+      ? "openai"
+      : hasGeminiTTS
+      ? "gemini"
+      : "none",
     hasFFmpeg,
     hasStripe,
     hasS3,
