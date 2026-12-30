@@ -38,6 +38,16 @@ async function ensurePgTables(pool: Pool) {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_media_files_user_id ON media_files(user_id);
+    CREATE TABLE IF NOT EXISTS tiktok_connections (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      open_id TEXT NOT NULL,
+      display_name TEXT,
+      access_token TEXT NOT NULL,
+      refresh_token TEXT,
+      scope TEXT,
+      expires_at TIMESTAMPTZ NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
   pgInitDone = true;
 }
@@ -198,6 +208,16 @@ function getSqliteDb() {
       content_bytea BLOB NOT NULL,
       size_bytes INTEGER NOT NULL,
       created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS tiktok_connections (
+      user_id TEXT PRIMARY KEY,
+      open_id TEXT NOT NULL,
+      display_name TEXT,
+      access_token TEXT NOT NULL,
+      refresh_token TEXT,
+      scope TEXT,
+      expires_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
     );
   `);
   sqliteDb = db;

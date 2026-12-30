@@ -98,6 +98,30 @@ export function ProjectWorkspaceClient({
 
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
+  const [tiktokPrivacy, setTiktokPrivacy] = useState<"SELF_ONLY" | "PUBLIC_TO_EVERYONE">("SELF_ONLY");
+
+  async function handlePublishTikTok() {
+    setBusy("tiktok");
+    try {
+      const res = await fetch(`/api/projects/${project.id}/publish-tiktok`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ privacyLevel: tiktokPrivacy }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erreur lors de la publication TikTok.");
+      showToast(
+        "ok",
+        `Vidéo envoyée sur TikTok ! (ID: ${data.publishId}, mode: ${
+          tiktokPrivacy === "SELF_ONLY" ? "Privé / Brouillon" : "Public"
+        })`
+      );
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "Erreur TikTok.");
+    } finally {
+      setBusy(null);
+    }
+  }
 
   const stepIdx = getStepIndex(project.status);
 
@@ -754,13 +778,40 @@ export function ProjectWorkspaceClient({
             </div>
 
             {project.videoUrl && (
-              <a
-                href={`${project.videoUrl}?download=1`}
-                className="btn-primary mt-4 inline-flex w-full max-w-[340px] items-center justify-center gap-2 rounded-xl py-3.5 text-sm font-bold"
-              >
-                <Download className="h-4 w-4" />
-                Télécharger la vidéo MP4
-              </a>
+              <div className="mt-4 w-full max-w-[340px] space-y-2.5">
+                <a
+                  href={`${project.videoUrl}?download=1`}
+                  className="btn-primary inline-flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-sm font-bold"
+                >
+                  <Download className="h-4 w-4" />
+                  Télécharger la vidéo MP4
+                </a>
+                <div className="rounded-2xl border border-pink-500/30 bg-pink-500/10 p-3 space-y-2">
+                  <select
+                    value={tiktokPrivacy}
+                    onChange={(e) =>
+                      setTiktokPrivacy(e.target.value as "SELF_ONLY" | "PUBLIC_TO_EVERYONE")
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                  >
+                    <option value="SELF_ONLY">Privé / Brouillon (Sandbox)</option>
+                    <option value="PUBLIC_TO_EVERYONE">Public (après audit TikTok)</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handlePublishTikTok}
+                    disabled={Boolean(busy)}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-pink-600 py-2.5 text-xs font-bold text-white hover:bg-pink-500 disabled:opacity-50"
+                  >
+                    {busy === "tiktok" ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    Publier automatiquement sur TikTok
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 

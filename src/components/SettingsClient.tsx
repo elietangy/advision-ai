@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { Plus, Loader2, Palette } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Plus, Loader2, Palette, Share2, CheckCircle2, Unlink } from "lucide-react";
 import type { BrandDTO, UserDTO } from "@/lib/types";
 
 interface Props {
@@ -17,6 +17,23 @@ export function SettingsClient({ user, initialBrands }: Props) {
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [tiktok, setTiktok] = useState<{
+    configured: boolean;
+    connected: boolean;
+    displayName: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    fetch("/api/integrations/tiktok/status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setTiktok(d))
+      .catch(() => {});
+  }, []);
+
+  async function disconnectTikTok() {
+    await fetch("/api/integrations/tiktok/status", { method: "DELETE" });
+    setTiktok((prev) => (prev ? { ...prev, connected: false, displayName: null } : prev));
+  }
 
   async function addBrand(e: React.FormEvent) {
     e.preventDefault();
@@ -65,6 +82,49 @@ export function SettingsClient({ user, initialBrands }: Props) {
             Solde de crédits :{" "}
             <strong className="text-emerald-300">{user.creditsBalance}</strong>
           </p>
+        </div>
+
+        <div className="mt-6 border-t border-slate-800 pt-5">
+          <h3 className="flex items-center gap-2 text-base font-bold text-white">
+            <Share2 className="h-4 w-4 text-pink-400" />
+            Publication automatique TikTok
+          </h3>
+          {tiktok?.connected ? (
+            <div className="mt-3 space-y-3">
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>
+                  Compte connecté : <strong>{tiktok.displayName || "TikTok"}</strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={disconnectTikTok}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-rose-300 hover:bg-slate-800"
+              >
+                <Unlink className="h-3.5 w-3.5" />
+                Déconnecter TikTok
+              </button>
+            </div>
+          ) : (
+            <div className="mt-3 space-y-2.5">
+              <p className="text-xs text-slate-400">
+                Connectez votre compte TikTok via OAuth officiel pour publier vos vidéos MP4 directement depuis vos projets.
+              </p>
+              {tiktok && !tiktok.configured && (
+                <p className="text-[11px] text-amber-300">
+                  En attente de <code>TIKTOK_CLIENT_KEY</code> et <code>TIKTOK_CLIENT_SECRET</code> dans Netlify.
+                </p>
+              )}
+              <a
+                href="/api/integrations/tiktok/connect"
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-pink-500/40 bg-pink-500/15 px-4 py-2.5 text-xs font-semibold text-pink-100 hover:bg-pink-500/25"
+              >
+                <Share2 className="h-4 w-4" />
+                Connecter mon compte TikTok
+              </a>
+            </div>
+          )}
         </div>
       </div>
 
