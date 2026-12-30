@@ -41,6 +41,12 @@ export async function POST(
   let charged = false;
 
   try {
+    await dbRun(
+      `INSERT INTO generation_jobs (id, project_id, user_id, job_type, status, provider, idempotency_key, credits_cost, credits_charged, progress, current_step, started_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'analyze', 'queued', ?, ?, ?, ?, 10, 'Vérification des crédits...', ?, ?, ?)`,
+      [jobId, id, user.id, caps.visionProvider, idempotencyKey, cost, false, ts, ts, ts]
+    );
+
     const charge = await chargeCredits({
       userId: user.id,
       projectId: id,
@@ -52,9 +58,8 @@ export async function POST(
     charged = charge.charged;
 
     await dbRun(
-      `INSERT INTO generation_jobs (id, project_id, user_id, job_type, status, provider, idempotency_key, credits_cost, credits_charged, progress, current_step, started_at, created_at, updated_at)
-       VALUES (?, ?, ?, 'analyze', 'processing', ?, ?, ?, ?, 25, 'Analyse visuelle de la photo...', ?, ?, ?)`,
-      [jobId, id, user.id, caps.visionProvider, idempotencyKey, cost, charged, ts, ts, ts]
+      `UPDATE generation_jobs SET status = 'processing', credits_charged = ?, progress = 25, current_step = 'Analyse visuelle de la photo...', updated_at = ? WHERE id = ?`,
+      [charged, nowIso(), jobId]
     );
 
     await dbRun(
