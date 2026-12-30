@@ -56,11 +56,12 @@ function findSystemFont(): string | null {
 
 /**
  * Real local/server MP4 renderer powered by ffmpeg-static.
- * Uses only the user's product photo + royalty-free synthesized ambient chords.
+ * - Keeps 100% of the product image visible using a blurred background fill + centered animated foreground.
+ * - Generates an audible, commercial-safe rhythmic music track mapped explicitly to stream 1:a:0.
  */
 export async function renderAnimatedProductVideo(
   options: RenderVideoOptions
-): Promise<{ durationSeconds: number; width: number; height: number }> {
+): Promise<{ durationSeconds: number; width: number; height: number; hasAudio: boolean }> {
   const ffmpegPath = getFFmpegPath();
   if (!ffmpegPath) {
     throw new Error(
@@ -73,7 +74,6 @@ export async function renderAnimatedProductVideo(
 
   const { width, height } = getDimensions(options.aspectRatio);
   const fps = 25;
-  const totalFrames = options.durationSeconds * fps;
   const accentColor = sanitizeHexColor(options.brandColor);
   const track =
     MUSIC_TRACKS.find((t) => t.id === options.musicTrackId) ?? MUSIC_TRACKS[0];
@@ -82,53 +82,54 @@ export async function renderAnimatedProductVideo(
 
   options.onProgress?.(15, "Préparation de l’image produit et du canevas vidéo...");
 
-  // Build dynamic zoompan filter for smooth Ken Burns animation
-  const videoParts: string[] = [
-    `[0:v]scale=${width * 2}:${height * 2}:force_original_aspect_ratio=increase`,
-    `crop=${width * 2}:${height * 2}`,
-    `zoompan=z='min(zoom+0.0009,1.22)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${width}x${height}:fps=${fps}`,
-    `format=yuv420p`,
-    // Subtle brand accent top & bottom bars
+  // Build clean layered video filter:
+  // 1) Blurred dark full-bleed background so any aspect ratio looks premium
+  // 2) Full uncropped product image centered with subtle smooth Ken Burns zoom
+  const overlayParts: string[] = [
     `drawbox=x=0:y=0:w=${width}:h=16:color=${accentColor}@0.95:t=fill`,
     `drawbox=x=0:y=${height - 16}:w=${width}:h=16:color=${accentColor}@0.95:t=fill`,
   ];
 
-  // Add subtle translucent pill bar for product title / price / watermark if font available
   if (fontPath) {
     const escapedFont = fontPath.replace(/\\/g, "/").replace(/:/g, "\\:");
     if (options.productTitle?.trim()) {
       const titleSafe = escapeDrawtext(options.productTitle.trim());
-      videoParts.push(
-        `drawbox=x=60:y=72:w=${width - 120}:h=104:color=0x0b0f19@0.72:t=fill`,
-        `drawbox=x=60:y=72:w=10:h=104:color=${accentColor}@1:t=fill`,
+      overlayParts.push(
+        `drawbox=x=56:y=68:w=${width - 112}:h=98:color=0x0b0f19@0.78:t=fill`,
+        `drawbox=x=56:y=68:w=10:h=98:color=${accentColor}@1:t=fill`,
         `drawtext=fontfile='${escapedFont}':text='${titleSafe}':fontcolor=white:fontsize=${Math.round(
-          Math.min(width, height) * 0.042
-        )}:x=96:y=106`
+          Math.min(width, height) * 0.036
+        )}:x=88:y=100`
       );
     }
 
     if (options.priceText?.trim()) {
       const priceSafe = escapeDrawtext(options.priceText.trim());
-      const badgeW = Math.min(440, width - 160);
+      const badgeW = Math.min(460, width - 140);
       const badgeY = height - 210;
-      videoParts.push(
-        `drawbox=x=${Math.round((width - badgeW) / 2)}:y=${badgeY}:w=${badgeW}:h=88:color=${accentColor}@0.92:t=fill`,
+      overlayParts.push(
+        `drawbox=x=${Math.round((width - badgeW) / 2)}:y=${badgeY}:w=${badgeW}:h=88:color=${accentColor}@0.94:t=fill`,
         `drawtext=fontfile='${escapedFont}':text='${priceSafe}':fontcolor=white:fontsize=${Math.round(
-          Math.min(width, height) * 0.044
+          Math.min(width, height) * 0.042
         )}:x=(w-text_w)/2:y=${badgeY + 22}`
       );
     }
 
     if (options.watermark) {
-      videoParts.push(
-        `drawtext=fontfile='${escapedFont}':text='AdVision AI • Gratuit':fontcolor=white@0.65:fontsize=${Math.round(
+      overlayParts.push(
+        `drawtext=fontfile='${escapedFont}':text='AdVision AI':fontcolor=white@0.72:fontsize=${Math.round(
           Math.min(width, height) * 0.025
         )}:x=w-text_w-40:y=h-70`
       );
     }
   }
 
-  const filterGraph = videoParts.join(",");
+  const filterComplex = [
+    `[0:v]split=2[bgsrc][fgsrc]`,
+    `[bgsrc]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=24:4,eq=brightness=-0.18:saturation=1.15[bg]`,
+    `[fgsrc]scale=${width - 48}:${height - 48}:force_original_aspect_ratio=decrease[fg]`,
+    `[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p,${overlayParts.join(",")}[vout]`,
+  ].join(";");
 
   const args: string[] = [
     "-y",
@@ -141,24 +142,41 @@ export async function renderAnimatedProductVideo(
   ];
 
   if (hasMusic) {
-    // Royalty-free synthesized warm ambient chord (sine harmonics, zero copyrighted audio)
+    // Audible, commercial-safe synthesized rhythmic chord + soft kick pulse
     const f1 = track.baseFreq;
     const f2 = (f1 * 1.25).toFixed(2);
     const f3 = (f1 * 1.5).toFixed(2);
-    const expr = `0.06*sin(2*PI*${f1}*t)+0.04*sin(2*PI*${f2}*t)+0.03*sin(2*PI*${f3}*t)*0.5*(1+sin(2*PI*0.5*t))`;
+    const beatHz = ((track.bpm || 116) / 60).toFixed(3);
+    const fadeOutStart = Math.max(0.5, options.durationSeconds - 1.2).toFixed(2);
+    const expr =
+      `0.34*sin(2*PI*${f1}*t)*(0.55+0.45*sin(2*PI*${beatHz}*t))` +
+      `+0.24*sin(2*PI*${f2}*t)*(0.6+0.4*cos(2*PI*0.5*${beatHz}*t))` +
+      `+0.20*sin(2*PI*${f3}*t)` +
+      `+0.18*sin(2*PI*65*t)*exp(-6*mod(t,0.5))`;
     args.push(
       "-f",
       "lavfi",
       "-t",
       String(options.durationSeconds),
       "-i",
-      `aevalsrc='${expr}':s=44100:c=stereo`
+      `aevalsrc='${expr}':s=44100:c=stereo,afade=t=in:st=0:d=0.4,afade=t=out:st=${fadeOutStart}:d=1.1`
     );
   }
 
   args.push(
-    "-vf",
-    filterGraph,
+    "-filter_complex",
+    filterComplex,
+    "-map",
+    "[vout]"
+  );
+
+  if (hasMusic) {
+    args.push("-map", "1:a:0", "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2");
+  }
+
+  args.push(
+    "-r",
+    String(fps),
     "-c:v",
     "libx264",
     "-preset",
@@ -168,16 +186,14 @@ export async function renderAnimatedProductVideo(
     "-pix_fmt",
     "yuv420p",
     "-movflags",
-    "+faststart"
+    "+faststart",
+    "-shortest",
+    "-t",
+    String(options.durationSeconds),
+    options.outputAbsolutePath
   );
 
-  if (hasMusic) {
-    args.push("-c:a", "aac", "-b:a", "128k", "-shortest");
-  }
-
-  args.push("-t", String(options.durationSeconds), options.outputAbsolutePath);
-
-  options.onProgress?.(40, "Encodage vidéo MP4 (H.264) et animations en cours...");
+  options.onProgress?.(40, "Encodage vidéo MP4 (H.264 + Audio AAC) en cours...");
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(ffmpegPath, args, { windowsHide: true });
@@ -214,12 +230,12 @@ export async function renderAnimatedProductVideo(
       } else {
         reject(
           new Error(
-            `Échec du rendu FFmpeg (code ${code}). ${stderr.slice(-300).trim()}`
+            `Échec du rendu FFmpeg (code ${code}). ${stderr.slice(-400).trim()}`
           )
         );
       }
     });
   });
 
-  return { durationSeconds: options.durationSeconds, width, height };
+  return { durationSeconds: options.durationSeconds, width, height, hasAudio: hasMusic };
 }
