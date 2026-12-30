@@ -340,13 +340,13 @@ export function ProjectWorkspaceClient({
         </div>
       </div>
 
-      {/* Toast */}
+      {/* Floating Toast (always visible on mobile & desktop) */}
       {toast && (
         <div
-          className={`rounded-2xl border px-4 py-3 text-sm font-medium ${
+          className={`fixed bottom-5 left-1/2 z-50 w-[92vw] max-w-lg -translate-x-1/2 rounded-2xl border px-4 py-3.5 text-sm font-medium shadow-2xl backdrop-blur ${
             toast.type === "ok"
-              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-              : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+              ? "border-emerald-500/60 bg-emerald-950/95 text-emerald-100"
+              : "border-rose-500/60 bg-rose-950/95 text-rose-100"
           }`}
         >
           {toast.msg}

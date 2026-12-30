@@ -263,29 +263,46 @@ Retourne UNIQUEMENT un objet JSON valide avec la structure :
 }`;
 
   if (geminiKey) {
-    const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-      geminiKey
-    )}`;
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.7,
-          responseMimeType: "application/json",
-        },
-      }),
-    });
-    if (!res.ok) {
-      throw new Error(`Erreur Gemini Script (${res.status}). Vérifiez votre clé API.`);
+    const preferred = process.env.GEMINI_MODEL?.trim();
+    const candidates = Array.from(
+      new Set([preferred, "gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"].filter(Boolean) as string[])
+    );
+
+    let lastStatus = 0;
+    let text: string | undefined;
+
+    for (const model of candidates) {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+        geminiKey
+      )}`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.7,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
+      if (res.status === 404) {
+        lastStatus = 404;
+        continue;
+      }
+      if (!res.ok) {
+        throw new Error(`Erreur Gemini Script (${res.status}) sur ${model}. Vérifiez votre clé API.`);
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (text) break;
     }
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) throw new Error("Réponse vide reçue de Gemini.");
+
+    if (!text) {
+      throw new Error(`Erreur Gemini Script (${lastStatus || "vide"}). Aucun modèle disponible.`);
+    }
     const parsed = JSON.parse(text) as Partial<AdScript>;
     const fallback = buildDemoScript(input);
     return {
