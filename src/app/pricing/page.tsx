@@ -10,7 +10,10 @@ export default async function PricingPage() {
   const user = await getCurrentUser();
   const caps = getProviderCapabilities();
   const fedaCfg = getFedaPayConfig();
-  const creditPacks = [FEDAPAY_OFFERS.pack_25, FEDAPAY_OFFERS.pack_100];
+  const isAdmin = user?.email.toLowerCase() === "kouagou7g@gmail.com";
+  const creditPacks = isAdmin
+    ? [FEDAPAY_OFFERS.test_100, FEDAPAY_OFFERS.pack_25, FEDAPAY_OFFERS.pack_100]
+    : [FEDAPAY_OFFERS.pack_25, FEDAPAY_OFFERS.pack_100];
 
   return (
     <div className="flex min-h-screen flex-col bg-[#07090f]">

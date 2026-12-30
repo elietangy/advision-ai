@@ -13,6 +13,13 @@ export interface FedaPayOffer {
 }
 
 export const FEDAPAY_OFFERS: Record<string, FedaPayOffer> = {
+  test_100: {
+    id: "test_100",
+    label: "Test Admin réel (5 crédits)",
+    amountXof: 100,
+    credits: 5,
+    type: "pack",
+  },
   pack_25: {
     id: "pack_25",
     label: "Pack 25 crédits (~5 vidéos TikTok)",

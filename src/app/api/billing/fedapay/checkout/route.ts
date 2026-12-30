@@ -7,8 +7,10 @@ import {
   getFedaPayConfig,
 } from "@/lib/fedapay";
 
+const ADMIN_EMAIL = "kouagou7g@gmail.com";
+
 const schema = z.object({
-  offerId: z.enum(["pack_25", "pack_100", "pro", "business"]),
+  offerId: z.enum(["test_100", "pack_25", "pack_100", "pro", "business"]),
 });
 
 export async function POST(req: NextRequest) {
@@ -33,6 +35,10 @@ export async function POST(req: NextRequest) {
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: "Offre invalide." }, { status: 400 });
+  }
+
+  if (parsed.data.offerId === "test_100" && user.email.toLowerCase() !== ADMIN_EMAIL) {
+    return NextResponse.json({ error: "Offre réservée à l’administrateur." }, { status: 403 });
   }
 
   const offer = FEDAPAY_OFFERS[parsed.data.offerId];
