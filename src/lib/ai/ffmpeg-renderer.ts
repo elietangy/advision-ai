@@ -11,6 +11,7 @@ export interface RenderVideoOptions {
   durationSeconds: DurationSeconds;
   brandColor: string;
   musicTrackId: string;
+  customAudioAbsolutePath?: string | null;
   watermark: boolean;
   productTitle?: string;
   priceText?: string;
@@ -77,7 +78,11 @@ export async function renderAnimatedProductVideo(
   const accentColor = sanitizeHexColor(options.brandColor);
   const track =
     MUSIC_TRACKS.find((t) => t.id === options.musicTrackId) ?? MUSIC_TRACKS[0];
-  const hasMusic = track.id !== "none" && track.baseFreq > 0;
+  const hasCustomAudio = Boolean(
+    options.customAudioAbsolutePath && fs.existsSync(options.customAudioAbsolutePath)
+  );
+  const hasMusic = !hasCustomAudio && track.id !== "none" && track.baseFreq > 0;
+  const hasAnyAudio = hasCustomAudio || hasMusic;
   const fontPath = findSystemFont();
 
   options.onProgress?.(15, "Préparation de l’image produit et du canevas vidéo...");
@@ -141,7 +146,9 @@ export async function renderAnimatedProductVideo(
     options.imageAbsolutePath,
   ];
 
-  if (hasMusic) {
+  if (hasCustomAudio && options.customAudioAbsolutePath) {
+    args.push("-i", options.customAudioAbsolutePath);
+  } else if (hasMusic) {
     // Audible, commercial-safe synthesized rhythmic chord + soft kick pulse
     const f1 = track.baseFreq;
     const f2 = (f1 * 1.25).toFixed(2);
@@ -170,7 +177,7 @@ export async function renderAnimatedProductVideo(
     "[vout]"
   );
 
-  if (hasMusic) {
+  if (hasAnyAudio) {
     args.push("-map", "1:a:0", "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2");
   }
 
@@ -237,5 +244,5 @@ export async function renderAnimatedProductVideo(
     });
   });
 
-  return { durationSeconds: options.durationSeconds, width, height, hasAudio: hasMusic };
+  return { durationSeconds: options.durationSeconds, width, height, hasAudio: hasAnyAudio };
 }

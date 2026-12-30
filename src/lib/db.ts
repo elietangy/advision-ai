@@ -48,6 +48,7 @@ async function ensurePgTables(pool: Pool) {
       expires_at TIMESTAMPTZ NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE projects ADD COLUMN IF NOT EXISTS custom_audio_path TEXT;
   `);
   pgInitDone = true;
 }
@@ -155,6 +156,7 @@ function getSqliteDb() {
       video_watermark BOOLEAN NOT NULL DEFAULT TRUE,
       error_message TEXT,
       retry_count INTEGER NOT NULL DEFAULT 0,
+      custom_audio_path TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,

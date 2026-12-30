@@ -18,6 +18,7 @@ export interface ScriptInput {
   durationSeconds: DurationSeconds;
   style: AdStyle;
   language: LanguageCode;
+  customPrompt?: string | null;
 }
 
 function getSceneDurations(total: DurationSeconds): number[] {
@@ -236,7 +237,11 @@ Données produit :
 - Lien de vente : ${input.userSalesUrl || "lien en bio"}
 - Public cible : ${input.targetAudience || "grand public mobile"}
 - Durée totale EXACTE : ${input.durationSeconds} secondes
-- Style : ${input.style}
+- Style : ${input.style}${
+    input.customPrompt?.trim()
+      ? `\n\nCONSIGNES PERSONNALISÉES DU CRÉATEUR (PRIORITÉ ABSOLUE) :\n${input.customPrompt.trim()}`
+      : ""
+  }
 
 Retourne UNIQUEMENT un objet JSON valide avec la structure :
 {

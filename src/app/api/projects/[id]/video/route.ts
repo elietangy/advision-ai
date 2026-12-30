@@ -37,6 +37,9 @@ export async function POST(
   if (!tempImg) {
     return NextResponse.json({ error: "Photo produit introuvable." }, { status: 400 });
   }
+  const tempAudio = raw.custom_audio_path
+    ? await materializeTempFile({ relPath: raw.custom_audio_path, userId: user.id })
+    : null;
 
   const body = (await req.json().catch(() => ({}))) as { mode?: "local" | "ai" };
   const caps = getProviderCapabilities();
@@ -114,6 +117,7 @@ export async function POST(
         : 15) as DurationSeconds,
       brandColor: raw.brand_color || "#7C3AED",
       musicTrackId: raw.music_track || "upbeat-pulse",
+      customAudioAbsolutePath: tempAudio?.absPath ?? null,
       watermark,
       productTitle: raw.product_name || raw.title,
       priceText: raw.user_price || undefined,
@@ -183,6 +187,7 @@ export async function POST(
     return NextResponse.json({ error: message }, { status: 500 });
   } finally {
     tempImg.cleanup();
+    tempAudio?.cleanup();
     try {
       if (fs.existsSync(tmpOutputPath)) fs.unlinkSync(tmpOutputPath);
     } catch {

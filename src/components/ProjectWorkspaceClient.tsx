@@ -95,6 +95,10 @@ export function ProjectWorkspaceClient({
 
   // Script edit state
   const [scriptDraft, setScriptDraft] = useState<AdScript | null>(initialProject.script);
+  const [customPrompt, setCustomPrompt] = useState("");
+  const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(initialProject.customAudioUrl ?? null);
+  const [recording, setRecording] = useState(false);
+  const [recorderRef, setRecorderRef] = useState<MediaRecorder | null>(null);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
@@ -187,11 +191,75 @@ export function ProjectWorkspaceClient({
     }
   }
 
+  async function uploadAudioFile(file: File) {
+    setBusy("audio");
+    try {
+      const fd = new FormData();
+      fd.append("audio", file);
+      const res = await fetch(`/api/projects/${project.id}/audio`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erreur import audio.");
+      setCustomAudioUrl(data.audioUrl);
+      showToast("ok", "Audio ajouté ! Il sera intégré dans ta prochaine vidéo MP4.");
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "Erreur import audio.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function removeCustomAudio() {
+    setBusy("audio");
+    try {
+      await fetch(`/api/projects/${project.id}/audio`, { method: "DELETE" });
+      setCustomAudioUrl(null);
+      showToast("ok", "Audio personnalisé retiré (retour à la musique intégrée).");
+    } catch {
+      showToast("err", "Impossible de retirer l’audio.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleRecordVoice() {
+    if (recording && recorderRef) {
+      recorderRef.stop();
+      setRecording(false);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: BlobPart[] = [];
+      const mr = new MediaRecorder(stream);
+      mr.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+      mr.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunks, { type: "audio/webm" });
+        const f = new File([blob], "voix-off.webm", { type: "audio/webm" });
+        void uploadAudioFile(f);
+      };
+      mr.start();
+      setRecorderRef(mr);
+      setRecording(true);
+    } catch {
+      showToast("err", "Accès au micro refusé ou indisponible sur ce navigateur.");
+    }
+  }
+
   async function handleGenerateScript() {
     setBusy("script");
     try {
       await saveChanges(true);
-      const res = await fetch(`/api/projects/${project.id}/script`, { method: "POST" });
+      const res = await fetch(`/api/projects/${project.id}/script`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ customPrompt }),
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Échec de génération du script.");
       setProject(data.project);
@@ -577,6 +645,22 @@ export function ProjectWorkspaceClient({
       {/* TAB 2: SCRIPT EDITOR (MODE A) */}
       {tab === "script" && (
         <div className="space-y-6">
+          <div className="glass-card rounded-2xl border-violet-500/30 p-5">
+            <label className="mb-1.5 block text-sm font-bold text-white">
+              Tes consignes personnalisées pour le script
+            </label>
+            <p className="mb-2.5 text-xs text-slate-400">
+              Dis exactement à l’IA ce que tu veux : ton, public cible, prix, arguments, appel à l’action WhatsApp ou lien en bio…
+            </p>
+            <textarea
+              rows={3}
+              value={customPrompt}
+              onChange={(e) => setCustomPrompt(e.target.value)}
+              placeholder="Ex : Parle avec un ton motivant pour des jeunes entrepreneurs au Bénin, insiste sur le prix 4 500 FCFA, l’accès à vie et termine par « Écris-moi sur WhatsApp »."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm text-white placeholder-slate-500 outline-none focus:border-violet-500"
+            />
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
               <button
@@ -924,6 +1008,61 @@ export function ProjectWorkspaceClient({
                   />
                   <span className="font-mono text-xs text-slate-300">{brandColor}</span>
                 </div>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-violet-500/30 bg-violet-500/10 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-bold text-white">
+                    Ton propre son ou voix off (optionnel)
+                  </p>
+                  <p className="text-xs text-slate-300">
+                    Importe un MP3/WAV/M4A ou enregistre ta voix au micro : il remplacera la musique intégrée dans le MP4.
+                  </p>
+                </div>
+                {customAudioUrl && (
+                  <button
+                    type="button"
+                    onClick={removeCustomAudio}
+                    disabled={Boolean(busy)}
+                    className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
+                  >
+                    Retirer
+                  </button>
+                )}
+              </div>
+
+              {customAudioUrl && (
+                <audio src={customAudioUrl} controls className="w-full h-9" />
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <label className="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800">
+                  Importer un fichier audio (MP3/WAV/M4A)
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) void uploadAudioFile(f);
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={toggleRecordVoice}
+                  disabled={Boolean(busy) && busy !== "audio"}
+                  className={`rounded-xl px-4 py-2 text-xs font-semibold text-white ${
+                    recording
+                      ? "bg-rose-600 hover:bg-rose-500 animate-pulse"
+                      : "border border-violet-500/50 bg-violet-600/30 hover:bg-violet-600/45"
+                  }`}
+                >
+                  {recording ? "Arrêter & enregistrer la voix" : "Enregistrer ma voix au micro"}
+                </button>
               </div>
             </div>
 

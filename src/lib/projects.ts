@@ -43,6 +43,7 @@ export interface RawProjectRow {
   analysis_confidence: string | null;
   script_json: string | null;
   video_path: string | null;
+  custom_audio_path: string | null;
   video_watermark: number | boolean;
   error_message: string | null;
   retry_count: number;
@@ -92,6 +93,7 @@ export function mapProjectRow(row: RawProjectRow): ProjectDTO {
     analysisConfidence: row.analysis_confidence,
     script: safeJsonParse<AdScript | null>(row.script_json, null),
     videoUrl: row.video_path ? `/api/media/${row.video_path}` : null,
+    customAudioUrl: row.custom_audio_path ? `/api/media/${row.custom_audio_path}` : null,
     videoWatermark: Boolean(row.video_watermark),
     errorMessage: row.error_message,
     retryCount: Number(row.retry_count ?? 0),

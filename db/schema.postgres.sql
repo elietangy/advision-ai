@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS projects (
   video_watermark BOOLEAN NOT NULL DEFAULT TRUE,
   error_message TEXT,
   retry_count INTEGER NOT NULL DEFAULT 0,
+  custom_audio_path TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

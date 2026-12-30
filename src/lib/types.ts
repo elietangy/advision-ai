@@ -111,6 +111,7 @@ export interface ProjectDTO {
   analysisConfidence: string | null;
   script: AdScript | null;
   videoUrl: string | null;
+  customAudioUrl: string | null;
   videoWatermark: boolean;
   errorMessage: string | null;
   retryCount: number;

@@ -34,6 +34,10 @@ export async function POST(
     );
   }
 
+  const body = (await req.json().catch(() => ({}))) as { customPrompt?: string };
+  const customPrompt =
+    typeof body.customPrompt === "string" ? body.customPrompt.trim().slice(0, 1200) : "";
+
   const caps = getProviderCapabilities();
   const cost = caps.hasScriptAI ? CREDIT_COSTS.script : 0;
   const reqKey = req.headers.get("x-idempotency-key") || `script:${id}:${Date.now()}`;
@@ -82,6 +86,7 @@ export async function POST(
         : 15) as DurationSeconds,
       style: raw.style,
       language: raw.language,
+      customPrompt,
     });
 
     const doneTs = nowIso();

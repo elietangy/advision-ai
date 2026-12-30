@@ -23,8 +23,8 @@ export async function GET(
 
   if (bucket === "uploads" || bucket === "videos") {
     const owned = await dbGet<{ id: string }>(
-      `SELECT id FROM projects WHERE user_id = ? AND (image_path = ? OR video_path = ?)`,
-      [user.id, relPath, relPath]
+      `SELECT id FROM projects WHERE user_id = ? AND (image_path = ? OR video_path = ? OR custom_audio_path = ?)`,
+      [user.id, relPath, relPath, relPath]
     );
     if (!owned) {
       return NextResponse.json({ error: "Accès refusé." }, { status: 403 });
