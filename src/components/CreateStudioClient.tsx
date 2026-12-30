@@ -28,54 +28,61 @@ function dataUrlToFile(dataUrl: string, filename: string): File {
 }
 
 async function normalizeImageToJpeg(rawFile: File): Promise<{ file: File; dataUrl: string }> {
-  const readAsDataUrl = (f: Blob) =>
-    new Promise<string>((resolve, reject) => {
+  const maxDim = 1080;
+  const quality = 0.8;
+
+  // Use createImageBitmap when available (much lower RAM on mobile phones!)
+  try {
+    let bitmap: ImageBitmap | null = null;
+    if (typeof createImageBitmap === "function") {
+      try {
+        bitmap = await createImageBitmap(rawFile, {
+          resizeWidth: maxDim,
+          resizeQuality: "medium",
+        });
+      } catch {
+        bitmap = await createImageBitmap(rawFile);
+      }
+    }
+
+    let width = bitmap ? bitmap.width : 0;
+    let height = bitmap ? bitmap.height : 0;
+
+    if (bitmap) {
+      if (width > maxDim || height > maxDim) {
+        const scale = Math.min(maxDim / width, maxDim / height);
+        width = Math.max(1, Math.round(width * scale));
+        height = Math.max(1, Math.round(height * scale));
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas indisponible.");
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      bitmap.close();
+      const dataUrl = canvas.toDataURL("image/jpeg", quality);
+      const baseName = rawFile.name.replace(/\.[a-zA-Z0-9]+$/, "") || "produit";
+      return { file: dataUrlToFile(dataUrl, `${baseName}.jpg`), dataUrl };
+    }
+  } catch {
+    // Fallback below
+  }
+
+  // Fallback: direct FileReader for small valid images (zero canvas RAM overhead)
+  if (rawFile.size <= 4 * 1024 * 1024 && rawFile.type.startsWith("image/")) {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
       reader.onerror = () => reject(new Error("Impossible de lire la photo."));
-      reader.readAsDataURL(f);
+      reader.readAsDataURL(rawFile);
     });
-
-  // Always decode via Image + Canvas to auto-orient, support HEIC/large camera shots, and shrink below Netlify 6MB limit
-  try {
-    const srcUrl = URL.createObjectURL(rawFile);
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("Format image non lisible par le navigateur."));
-      el.src = srcUrl;
-    });
-    URL.revokeObjectURL(srcUrl);
-
-    const maxDim = 1440;
-    let { width, height } = img;
-    if (width > maxDim || height > maxDim) {
-      const scale = Math.min(maxDim / width, maxDim / height);
-      width = Math.max(1, Math.round(width * scale));
-      height = Math.max(1, Math.round(height * scale));
-    }
-
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas indisponible.");
-    ctx.drawImage(img, 0, 0, width, height);
-
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
-    const baseName = rawFile.name.replace(/\.[a-zA-Z0-9]+$/, "") || "produit";
-    return {
-      file: dataUrlToFile(dataUrl, `${baseName}.jpg`),
-      dataUrl,
-    };
-  } catch {
-    // Fallback for already valid JPEG/PNG/WebP if canvas decode fails
-    if (["image/jpeg", "image/png", "image/webp"].includes(rawFile.type) && rawFile.size <= 5 * 1024 * 1024) {
-      const dataUrl = await readAsDataUrl(rawFile);
-      return { file: rawFile, dataUrl };
-    }
-    throw new Error("Format non supporté ou image trop lourde. Utilisez JPEG, PNG ou WebP.");
+    return { file: rawFile, dataUrl };
   }
+
+  throw new Error(
+    "Photo trop lourde pour le navigateur mobile. Prenez-la dans votre galerie puis utilisez « Importer un fichier »."
+  );
 }
 
 export function CreateStudioClient() {
@@ -332,7 +339,10 @@ export function CreateStudioClient() {
                 </button>
               </div>
               <p className="mt-4 text-xs text-slate-500">
-                JPEG, PNG ou WebP • Max 10 Mo
+                JPEG, PNG ou WebP • Redimensionné automatiquement pour mobile
+              </p>
+              <p className="mt-1.5 max-w-sm text-[11px] text-amber-300/80">
+                Astuce téléphone : si l’appareil photo ferme l’onglet, prenez la photo dans votre galerie puis cliquez sur <strong>« Importer un fichier »</strong>.
               </p>
             </>
           )}
