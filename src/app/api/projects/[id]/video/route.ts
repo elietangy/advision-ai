@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb, newId, nowIso } from "@/lib/db";
+import { dbRun, newId, nowIso } from "@/lib/db";
 import { getUserProject, getUserProjectRaw } from "@/lib/projects";
-import { deleteStorageFile, getVideoFilePath, resolveSafeStoragePath } from "@/lib/storage";
+import { materializeTempFile, persistMedia, removeMedia } from "@/lib/media-store";
 import { renderAnimatedProductVideo } from "@/lib/ai/ffmpeg-renderer";
 import { getActiveExternalVideoProvider } from "@/lib/ai/video-adapter";
 import { getProviderCapabilities } from "@/lib/config";
@@ -22,7 +25,7 @@ export async function POST(
   }
 
   const { id } = await context.params;
-  const raw = getUserProjectRaw(id, user.id);
+  const raw = await getUserProjectRaw(id, user.id);
   if (!raw || !raw.image_path) {
     return NextResponse.json(
       { error: "Projet ou image source introuvable." },
@@ -30,8 +33,8 @@ export async function POST(
     );
   }
 
-  const absImage = resolveSafeStoragePath(raw.image_path);
-  if (!absImage) {
+  const tempImg = await materializeTempFile({ relPath: raw.image_path, userId: user.id });
+  if (!tempImg) {
     return NextResponse.json({ error: "Photo produit introuvable." }, { status: 400 });
   }
 
@@ -42,14 +45,17 @@ export async function POST(
   const providerLabel = useExternalAI ? caps.videoProvider : "local_ffmpeg";
 
   const reqKey = req.headers.get("x-idempotency-key") || `video:${id}:${Date.now()}`;
-  const db = getDb();
   const jobId = newId("job");
   const ts = nowIso();
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "");
+  const outFilename = `${safeId}-${Date.now()}.mp4`;
+  const tmpOutputPath = path.join(os.tmpdir(), outFilename);
+  const relVideoPath = `videos/${outFilename}`;
 
   let charged = false;
 
   try {
-    const charge = chargeCredits({
+    const charge = await chargeCredits({
       userId: user.id,
       projectId: id,
       jobId,
@@ -61,25 +67,16 @@ export async function POST(
     });
     charged = charge.charged;
 
-    db.prepare(
+    await dbRun(
       `INSERT INTO generation_jobs (id, project_id, user_id, job_type, status, provider, idempotency_key, credits_cost, credits_charged, progress, current_step, started_at, created_at, updated_at)
-       VALUES (?, ?, ?, 'video', 'processing', ?, ?, ?, ?, 10, 'Scènes en préparation...', ?, ?, ?)`
-    ).run(
-      jobId,
-      id,
-      user.id,
-      providerLabel,
-      reqKey,
-      cost,
-      charged ? 1 : 0,
-      ts,
-      ts,
-      ts
+       VALUES (?, ?, ?, 'video', 'processing', ?, ?, ?, ?, 10, 'Scènes en préparation...', ?, ?, ?)`,
+      [jobId, id, user.id, providerLabel, reqKey, cost, charged, ts, ts, ts]
     );
 
-    db.prepare(
-      `UPDATE projects SET status = 'preparing_scenes', error_message = NULL, generation_mode = ?, updated_at = ? WHERE id = ? AND user_id = ?`
-    ).run(useExternalAI ? "external_video_ai" : "local_ffmpeg", ts, id, user.id);
+    await dbRun(
+      `UPDATE projects SET status = 'preparing_scenes', error_message = NULL, generation_mode = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
+      [useExternalAI ? "external_video_ai" : "local_ffmpeg", ts, id, user.id]
+    );
 
     if (useExternalAI) {
       const extProvider = getActiveExternalVideoProvider();
@@ -89,47 +86,48 @@ export async function POST(
         );
       }
       await extProvider.submitGeneration({
-        imagePath: absImage,
+        imagePath: tempImg.absPath,
         prompt: raw.product_name || raw.title,
-        durationSeconds: raw.duration_seconds,
+        durationSeconds: Number(raw.duration_seconds),
         aspectRatio: raw.aspect_ratio,
       });
     }
 
-    // Real local FFmpeg animated video rendering
-    const outputFile = getVideoFilePath(id);
     const watermark = PLANS[user.plan].watermark;
 
-    db.prepare(
-      `UPDATE projects SET status = 'rendering', updated_at = ? WHERE id = ? AND user_id = ?`
-    ).run(nowIso(), id, user.id);
+    await dbRun(
+      `UPDATE projects SET status = 'rendering', updated_at = ? WHERE id = ? AND user_id = ?`,
+      [nowIso(), id, user.id]
+    );
 
     const rendered = await renderAnimatedProductVideo({
-      imageAbsolutePath: absImage,
-      outputAbsolutePath: outputFile.absolutePath,
+      imageAbsolutePath: tempImg.absPath,
+      outputAbsolutePath: tmpOutputPath,
       aspectRatio: raw.aspect_ratio,
-      durationSeconds: ([10, 15, 30, 60].includes(raw.duration_seconds)
-        ? raw.duration_seconds
+      durationSeconds: ([10, 15, 30, 60].includes(Number(raw.duration_seconds))
+        ? Number(raw.duration_seconds)
         : 15) as DurationSeconds,
       brandColor: raw.brand_color || "#7C3AED",
       musicTrackId: raw.music_track || "upbeat-pulse",
       watermark,
       productTitle: raw.product_name || raw.title,
       priceText: raw.user_price || undefined,
-      onProgress: (percent, stepLabel) => {
-        db.prepare(
-          `UPDATE generation_jobs SET progress = ?, current_step = ?, updated_at = ? WHERE id = ?`
-        ).run(percent, stepLabel, nowIso(), jobId);
-      },
     });
 
-    // Clean up previous video if regenerating
-    if (raw.video_path && raw.video_path !== outputFile.relativePath) {
-      deleteStorageFile(raw.video_path);
+    const videoBuffer = fs.readFileSync(tmpOutputPath);
+    await persistMedia({
+      relPath: relVideoPath,
+      userId: user.id,
+      mimeType: "video/mp4",
+      buffer: videoBuffer,
+    });
+
+    if (raw.video_path && raw.video_path !== relVideoPath) {
+      await removeMedia(raw.video_path, user.id);
     }
 
     const doneTs = nowIso();
-    db.prepare(
+    await dbRun(
       `UPDATE projects SET
         status = 'completed',
         video_path = ?,
@@ -137,15 +135,17 @@ export async function POST(
         generation_mode = 'local_ffmpeg',
         error_message = NULL,
         updated_at = ?
-       WHERE id = ? AND user_id = ?`
-    ).run(outputFile.relativePath, watermark ? 1 : 0, doneTs, id, user.id);
+       WHERE id = ? AND user_id = ?`,
+      [relVideoPath, watermark, doneTs, id, user.id]
+    );
 
-    db.prepare(
-      `UPDATE generation_jobs SET status = 'completed', progress = 100, current_step = 'Vidéo disponible', completed_at = ?, updated_at = ? WHERE id = ?`
-    ).run(doneTs, doneTs, jobId);
+    await dbRun(
+      `UPDATE generation_jobs SET status = 'completed', progress = 100, current_step = 'Vidéo disponible', completed_at = ?, updated_at = ? WHERE id = ?`,
+      [doneTs, doneTs, jobId]
+    );
 
     return NextResponse.json({
-      project: getUserProject(id, user.id),
+      project: await getUserProject(id, user.id),
       rendered,
       mode: "local_ffmpeg",
       creditsCharged: charged ? cost : 0,
@@ -155,7 +155,7 @@ export async function POST(
     const failTs = nowIso();
 
     if (charged && cost > 0) {
-      grantCredits({
+      await grantCredits({
         userId: user.id,
         projectId: id,
         jobId,
@@ -165,14 +165,23 @@ export async function POST(
       });
     }
 
-    db.prepare(
-      `UPDATE generation_jobs SET status = 'failed', credits_refunded = ?, error_message = ?, updated_at = ? WHERE id = ?`
-    ).run(charged && cost > 0 ? 1 : 0, message, failTs, jobId);
+    await dbRun(
+      `UPDATE generation_jobs SET status = 'failed', credits_refunded = ?, error_message = ?, updated_at = ? WHERE id = ?`,
+      [charged && cost > 0, message, failTs, jobId]
+    );
 
-    db.prepare(
-      `UPDATE projects SET status = 'failed', error_message = ?, retry_count = retry_count + 1, updated_at = ? WHERE id = ? AND user_id = ?`
-    ).run(message, failTs, id, user.id);
+    await dbRun(
+      `UPDATE projects SET status = 'failed', error_message = ?, retry_count = retry_count + 1, updated_at = ? WHERE id = ? AND user_id = ?`,
+      [message, failTs, id, user.id]
+    );
 
     return NextResponse.json({ error: message }, { status: 500 });
+  } finally {
+    tempImg.cleanup();
+    try {
+      if (fs.existsSync(tmpOutputPath)) fs.unlinkSync(tmpOutputPath);
+    } catch {
+      // ignore
+    }
   }
 }

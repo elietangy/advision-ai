@@ -1,4 +1,4 @@
-import { getDb } from "./db";
+import { dbAll, dbGet } from "./db";
 import type {
   AdScript,
   AdStyle,
@@ -12,7 +12,7 @@ import type {
   VoiceGender,
 } from "./types";
 
-interface RawProjectRow {
+export interface RawProjectRow {
   id: string;
   user_id: string;
   brand_id: string | null;
@@ -43,11 +43,11 @@ interface RawProjectRow {
   analysis_confidence: string | null;
   script_json: string | null;
   video_path: string | null;
-  video_watermark: number;
+  video_watermark: number | boolean;
   error_message: string | null;
   retry_count: number;
-  created_at: string;
-  updated_at: string;
+  created_at: string | Date;
+  updated_at: string | Date;
 }
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
@@ -79,8 +79,8 @@ export function mapProjectRow(row: RawProjectRow): ProjectDTO {
     userBrand: row.user_brand,
     userBenefits: row.user_benefits,
     userSalesUrl: row.user_sales_url,
-    durationSeconds: ([10, 15, 30, 60].includes(row.duration_seconds)
-      ? row.duration_seconds
+    durationSeconds: ([10, 15, 30, 60].includes(Number(row.duration_seconds))
+      ? Number(row.duration_seconds)
       : 15) as DurationSeconds,
     style: row.style,
     language: row.language,
@@ -94,32 +94,44 @@ export function mapProjectRow(row: RawProjectRow): ProjectDTO {
     videoUrl: row.video_path ? `/api/media/${row.video_path}` : null,
     videoWatermark: Boolean(row.video_watermark),
     errorMessage: row.error_message,
-    retryCount: row.retry_count ?? 0,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    retryCount: Number(row.retry_count ?? 0),
+    createdAt:
+      typeof row.created_at === "string"
+        ? row.created_at
+        : new Date(row.created_at).toISOString(),
+    updatedAt:
+      typeof row.updated_at === "string"
+        ? row.updated_at
+        : new Date(row.updated_at).toISOString(),
   };
 }
 
-export function getUserProject(projectId: string, userId: string): ProjectDTO | null {
-  const db = getDb();
-  const row = db
-    .prepare(`SELECT * FROM projects WHERE id = ? AND user_id = ?`)
-    .get(projectId, userId) as RawProjectRow | undefined;
+export async function getUserProject(
+  projectId: string,
+  userId: string
+): Promise<ProjectDTO | null> {
+  const row = await dbGet<RawProjectRow>(
+    `SELECT * FROM projects WHERE id = ? AND user_id = ?`,
+    [projectId, userId]
+  );
   return row ? mapProjectRow(row) : null;
 }
 
-export function getUserProjectRaw(projectId: string, userId: string): RawProjectRow | null {
-  const db = getDb();
-  const row = db
-    .prepare(`SELECT * FROM projects WHERE id = ? AND user_id = ?`)
-    .get(projectId, userId) as RawProjectRow | undefined;
+export async function getUserProjectRaw(
+  projectId: string,
+  userId: string
+): Promise<RawProjectRow | null> {
+  const row = await dbGet<RawProjectRow>(
+    `SELECT * FROM projects WHERE id = ? AND user_id = ?`,
+    [projectId, userId]
+  );
   return row ?? null;
 }
 
-export function listUserProjects(userId: string): ProjectDTO[] {
-  const db = getDb();
-  const rows = db
-    .prepare(`SELECT * FROM projects WHERE user_id = ? ORDER BY updated_at DESC`)
-    .all(userId) as unknown as RawProjectRow[];
+export async function listUserProjects(userId: string): Promise<ProjectDTO[]> {
+  const rows = await dbAll<RawProjectRow>(
+    `SELECT * FROM projects WHERE user_id = ? ORDER BY updated_at DESC`,
+    [userId]
+  );
   return rows.map(mapProjectRow);
 }

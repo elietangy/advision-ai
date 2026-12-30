@@ -1,27 +1,68 @@
-import { DatabaseSync } from "node:sqlite";
-import path from "node:path";
 import crypto from "node:crypto";
+import path from "node:path";
+import { Pool } from "pg";
 import { DATA_DIR, ensureAppDirs } from "./config";
 
-let dbInstance: DatabaseSync | null = null;
+let pgPool: Pool | null = null;
+let pgInitDone = false;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let sqliteDb: any = null;
 
-function getDbPath(): string {
-  const envPath = process.env.SQLITE_DB_PATH?.trim();
-  if (envPath) {
-    return path.isAbsolute(envPath) ? envPath : path.join(process.cwd(), envPath);
-  }
-  return path.join(DATA_DIR, "advision.sqlite");
+export function isPostgres(): boolean {
+  const url = process.env.DATABASE_URL?.trim() || "";
+  return url.startsWith("postgres://") || url.startsWith("postgresql://");
 }
 
-export function getDb(): DatabaseSync {
-  if (dbInstance) return dbInstance;
+function getPgPool(): Pool {
+  if (pgPool) return pgPool;
+  const connectionString = process.env.DATABASE_URL!.trim();
+  const isLocal =
+    connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
+  pgPool = new Pool({
+    connectionString,
+    max: 5,
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+  });
+  return pgPool;
+}
 
+async function ensurePgTables(pool: Pool) {
+  if (pgInitDone) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS media_files (
+      rel_path TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      content_bytea BYTEA NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_media_files_user_id ON media_files(user_id);
+  `);
+  pgInitDone = true;
+}
+
+function toPgSql(sql: string): string {
+  let idx = 0;
+  return sql.replace(/\?/g, () => `$${++idx}`);
+}
+
+function getSqliteDb() {
+  if (sqliteDb) return sqliteDb;
   ensureAppDirs();
-  const dbPath = getDbPath();
+  // Lazy load so serverless runtimes with DATABASE_URL never require node:sqlite
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { DatabaseSync } = require("node:sqlite");
+  const envPath = process.env.SQLITE_DB_PATH?.trim();
+  const dbPath = envPath
+    ? path.isAbsolute(envPath)
+      ? envPath
+      : path.join(process.cwd(), envPath)
+    : path.join(DATA_DIR, "advision.sqlite");
+
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
-
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -37,7 +78,6 @@ export function getDb(): DatabaseSync {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
-
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -46,8 +86,6 @@ export function getDb(): DatabaseSync {
       created_at TEXT NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
-    CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
-
     CREATE TABLE IF NOT EXISTS brands (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -58,13 +96,11 @@ export function getDb(): DatabaseSync {
       default_language TEXT NOT NULL DEFAULT 'fr',
       default_tone TEXT NOT NULL DEFAULT 'dynamique',
       website_url TEXT,
-      is_default INTEGER NOT NULL DEFAULT 0,
+      is_default BOOLEAN NOT NULL DEFAULT FALSE,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
-    CREATE INDEX IF NOT EXISTS idx_brands_user_id ON brands(user_id);
-
     CREATE TABLE IF NOT EXISTS team_members (
       id TEXT PRIMARY KEY,
       owner_user_id TEXT NOT NULL,
@@ -75,7 +111,6 @@ export function getDb(): DatabaseSync {
       created_at TEXT NOT NULL,
       FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
     );
-
     CREATE TABLE IF NOT EXISTS projects (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -107,7 +142,7 @@ export function getDb(): DatabaseSync {
       analysis_confidence TEXT DEFAULT 'demo',
       script_json TEXT,
       video_path TEXT,
-      video_watermark INTEGER NOT NULL DEFAULT 1,
+      video_watermark BOOLEAN NOT NULL DEFAULT TRUE,
       error_message TEXT,
       retry_count INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
@@ -115,8 +150,6 @@ export function getDb(): DatabaseSync {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (brand_id) REFERENCES brands(id) ON DELETE SET NULL
     );
-    CREATE INDEX IF NOT EXISTS idx_projects_user_id ON projects(user_id);
-
     CREATE TABLE IF NOT EXISTS generation_jobs (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL,
@@ -126,8 +159,8 @@ export function getDb(): DatabaseSync {
       provider TEXT NOT NULL DEFAULT 'local',
       idempotency_key TEXT UNIQUE NOT NULL,
       credits_cost INTEGER NOT NULL DEFAULT 0,
-      credits_charged INTEGER NOT NULL DEFAULT 0,
-      credits_refunded INTEGER NOT NULL DEFAULT 0,
+      credits_charged BOOLEAN NOT NULL DEFAULT FALSE,
+      credits_refunded BOOLEAN NOT NULL DEFAULT FALSE,
       progress INTEGER NOT NULL DEFAULT 0,
       current_step TEXT,
       step_logs_json TEXT DEFAULT '[]',
@@ -139,8 +172,6 @@ export function getDb(): DatabaseSync {
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
-    CREATE INDEX IF NOT EXISTS idx_jobs_project_id ON generation_jobs(project_id);
-
     CREATE TABLE IF NOT EXISTS credit_ledger (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -153,8 +184,6 @@ export function getDb(): DatabaseSync {
       created_at TEXT NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
-    CREATE INDEX IF NOT EXISTS idx_ledger_user_id ON credit_ledger(user_id);
-
     CREATE TABLE IF NOT EXISTS billing_events (
       id TEXT PRIMARY KEY,
       stripe_event_id TEXT UNIQUE NOT NULL,
@@ -162,10 +191,58 @@ export function getDb(): DatabaseSync {
       payload_json TEXT NOT NULL,
       processed_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS media_files (
+      rel_path TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      content_bytea BLOB NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
-
-  dbInstance = db;
+  sqliteDb = db;
   return db;
+}
+
+function normalizeSqliteParams(params: unknown[]): unknown[] {
+  return params.map((p) => (typeof p === "boolean" ? (p ? 1 : 0) : p));
+}
+
+export async function dbGet<T>(sql: string, params: unknown[] = []): Promise<T | undefined> {
+  if (isPostgres()) {
+    const pool = getPgPool();
+    await ensurePgTables(pool);
+    const res = await pool.query(toPgSql(sql), params);
+    return (res.rows[0] as T | undefined) ?? undefined;
+  }
+  const db = getSqliteDb();
+  return db.prepare(sql).get(...normalizeSqliteParams(params)) as T | undefined;
+}
+
+export async function dbAll<T>(sql: string, params: unknown[] = []): Promise<T[]> {
+  if (isPostgres()) {
+    const pool = getPgPool();
+    await ensurePgTables(pool);
+    const res = await pool.query(toPgSql(sql), params);
+    return res.rows as T[];
+  }
+  const db = getSqliteDb();
+  return db.prepare(sql).all(...normalizeSqliteParams(params)) as T[];
+}
+
+export async function dbRun(
+  sql: string,
+  params: unknown[] = []
+): Promise<{ changes: number }> {
+  if (isPostgres()) {
+    const pool = getPgPool();
+    await ensurePgTables(pool);
+    const res = await pool.query(toPgSql(sql), params);
+    return { changes: res.rowCount ?? 0 };
+  }
+  const db = getSqliteDb();
+  const res = db.prepare(sql).run(...normalizeSqliteParams(params));
+  return { changes: Number(res.changes ?? 0) };
 }
 
 export function newId(prefix = "id"): string {

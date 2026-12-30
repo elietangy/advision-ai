@@ -10,9 +10,14 @@ export const VIDEOS_DIR = path.join(STORAGE_DIR, "videos");
 export const LOGOS_DIR = path.join(STORAGE_DIR, "logos");
 
 export function ensureAppDirs() {
+  if (process.env.DATABASE_URL?.trim().startsWith("postgres")) return;
   for (const dir of [DATA_DIR, STORAGE_DIR, UPLOADS_DIR, VIDEOS_DIR, LOGOS_DIR]) {
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+    try {
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+    } catch {
+      // ignore read-only serverless fs
     }
   }
 }

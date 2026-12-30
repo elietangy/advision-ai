@@ -10,7 +10,7 @@ export default async function LibraryPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/auth?mode=login");
 
-  const projects = listUserProjects(user.id);
+  const projects = await listUserProjects(user.id);
 
   return (
     <div className="flex min-h-screen flex-col bg-[#07090f]">

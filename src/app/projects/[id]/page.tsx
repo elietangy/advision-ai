@@ -13,7 +13,7 @@ export default async function ProjectPage(context: {
   if (!user) redirect("/auth?mode=login");
 
   const { id } = await context.params;
-  const project = getUserProject(id, user.id);
+  const project = await getUserProject(id, user.id);
   if (!project) notFound();
 
   return (

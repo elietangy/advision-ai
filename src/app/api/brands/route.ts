@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb, newId, nowIso } from "@/lib/db";
+import { dbAll, dbGet, dbRun, newId, nowIso } from "@/lib/db";
 import { PLANS } from "@/lib/plans";
 
 const brandSchema = z.object({
@@ -20,13 +20,7 @@ export async function GET() {
   if (!user) {
     return NextResponse.json({ error: "Authentification requise." }, { status: 401 });
   }
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT id, name, logo_url, primary_color, secondary_color, default_language, default_tone, website_url, is_default, created_at
-       FROM brands WHERE user_id = ? ORDER BY is_default DESC, created_at DESC`
-    )
-    .all(user.id) as Array<{
+  const rows = await dbAll<{
     id: string;
     name: string;
     logo_url: string | null;
@@ -35,9 +29,13 @@ export async function GET() {
     default_language: "fr" | "en";
     default_tone: string;
     website_url: string | null;
-    is_default: number;
+    is_default: number | boolean;
     created_at: string;
-  }>;
+  }>(
+    `SELECT id, name, logo_url, primary_color, secondary_color, default_language, default_tone, website_url, is_default, created_at
+     FROM brands WHERE user_id = ? ORDER BY is_default DESC, created_at DESC`,
+    [user.id]
+  );
 
   return NextResponse.json({
     brands: rows.map((r) => ({
@@ -50,7 +48,10 @@ export async function GET() {
       defaultTone: r.default_tone,
       websiteUrl: r.website_url,
       isDefault: Boolean(r.is_default),
-      createdAt: r.created_at,
+      createdAt:
+        typeof r.created_at === "string"
+          ? r.created_at
+          : new Date(r.created_at).toISOString(),
     })),
   });
 }
@@ -61,12 +62,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Authentification requise." }, { status: 401 });
   }
 
-  const db = getDb();
-  const count = (
-    db.prepare(`SELECT COUNT(*) as cnt FROM brands WHERE user_id = ?`).get(user.id) as {
-      cnt: number;
-    }
-  ).cnt;
+  const countRow = await dbGet<{ cnt: number | string }>(
+    `SELECT COUNT(*) as cnt FROM brands WHERE user_id = ?`,
+    [user.id]
+  );
+  const count = Number(countRow?.cnt ?? 0);
   const maxBrands = PLANS[user.plan].maxBrands;
   if (count >= maxBrands) {
     return NextResponse.json(
@@ -89,35 +89,39 @@ export async function POST(req: NextRequest) {
   const id = newId("brd");
   const ts = nowIso();
   const d = parsed.data;
-  db.prepare(
+  await dbRun(
     `INSERT INTO brands (id, user_id, name, primary_color, secondary_color, default_language, default_tone, website_url, is_default, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    id,
-    user.id,
-    d.name,
-    d.primaryColor,
-    d.secondaryColor,
-    d.defaultLanguage,
-    d.defaultTone,
-    d.websiteUrl || null,
-    count === 0 ? 1 : 0,
-    ts,
-    ts
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      user.id,
+      d.name,
+      d.primaryColor,
+      d.secondaryColor,
+      d.defaultLanguage,
+      d.defaultTone,
+      d.websiteUrl || null,
+      count === 0,
+      ts,
+      ts,
+    ]
   );
 
-  return NextResponse.json({
-    brand: {
-      id,
-      name: d.name,
-      logoUrl: null,
-      primaryColor: d.primaryColor,
-      secondaryColor: d.secondaryColor,
-      defaultLanguage: d.defaultLanguage,
-      defaultTone: d.defaultTone,
-      websiteUrl: d.websiteUrl || null,
-      isDefault: count === 0,
-      createdAt: ts,
+  return NextResponse.json(
+    {
+      brand: {
+        id,
+        name: d.name,
+        logoUrl: null,
+        primaryColor: d.primaryColor,
+        secondaryColor: d.secondaryColor,
+        defaultLanguage: d.defaultLanguage,
+        defaultTone: d.defaultTone,
+        websiteUrl: d.websiteUrl || null,
+        isDefault: count === 0,
+        createdAt: ts,
+      },
     },
-  }, { status: 201 });
+    { status: 201 }
+  );
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import Stripe from "stripe";
-import { getDb, newId, nowIso } from "@/lib/db";
+import { dbGet, dbRun, newId, nowIso } from "@/lib/db";
 import { grantCredits } from "@/lib/credits";
 import { PLANS } from "@/lib/plans";
 import type { PlanId } from "@/lib/types";
@@ -31,10 +31,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 
-  const db = getDb();
-  const alreadyProcessed = db
-    .prepare(`SELECT id FROM billing_events WHERE stripe_event_id = ?`)
-    .get(event.id) as { id: string } | undefined;
+  const alreadyProcessed = await dbGet<{ id: string }>(
+    `SELECT id FROM billing_events WHERE stripe_event_id = ?`,
+    [event.id]
+  );
   if (alreadyProcessed) {
     return NextResponse.json({ received: true, duplicate: true });
   }
@@ -44,16 +44,17 @@ export async function POST(req: NextRequest) {
     const userId = session.metadata?.userId;
     const planId = session.metadata?.planId as PlanId | undefined;
     if (userId && planId && PLANS[planId]) {
-      db.prepare(
-        `UPDATE users SET plan = ?, stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = 'active', updated_at = ? WHERE id = ?`
-      ).run(
-        planId,
-        typeof session.customer === "string" ? session.customer : null,
-        typeof session.subscription === "string" ? session.subscription : null,
-        nowIso(),
-        userId
+      await dbRun(
+        `UPDATE users SET plan = ?, stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = 'active', updated_at = ? WHERE id = ?`,
+        [
+          planId,
+          typeof session.customer === "string" ? session.customer : null,
+          typeof session.subscription === "string" ? session.subscription : null,
+          nowIso(),
+          userId,
+        ]
       );
-      grantCredits({
+      await grantCredits({
         userId,
         amount: PLANS[planId].monthlyCredits,
         reason: `Crédits mensuels — Offre ${PLANS[planId].name}`,
@@ -62,10 +63,11 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  db.prepare(
+  await dbRun(
     `INSERT INTO billing_events (id, stripe_event_id, type, payload_json, processed_at)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(newId("evt"), event.id, event.type, JSON.stringify(event), nowIso());
+     VALUES (?, ?, ?, ?, ?)`,
+    [newId("evt"), event.id, event.type, JSON.stringify(event), nowIso()]
+  );
 
   return NextResponse.json({ received: true });
 }

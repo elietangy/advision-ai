@@ -20,8 +20,8 @@ export default async function DashboardPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/auth?mode=login");
 
-  const projects = listUserProjects(user.id);
-  const scriptsThisMonth = getMonthlyScriptCount(user.id);
+  const projects = await listUserProjects(user.id);
+  const scriptsThisMonth = await getMonthlyScriptCount(user.id);
   const videoCount = projects.filter((p) => Boolean(p.videoUrl)).length;
   const planDef = PLANS[user.plan];
   const caps = getProviderCapabilities();

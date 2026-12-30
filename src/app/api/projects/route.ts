@@ -1,15 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "node:crypto";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb, newId, nowIso } from "@/lib/db";
+import { dbGet, dbRun, newId, nowIso } from "@/lib/db";
 import { getUserProject, listUserProjects } from "@/lib/projects";
-import { saveUploadedImage } from "@/lib/storage";
+import { MAX_IMAGE_BYTES, validateImageMagicBytes } from "@/lib/storage";
+import { persistMedia } from "@/lib/media-store";
+
+const EXT_MAP = new Map<string, string>([
+  ["image/jpeg", ".jpg"],
+  ["image/png", ".png"],
+  ["image/webp", ".webp"],
+]);
 
 export async function GET() {
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Authentification requise." }, { status: 401 });
   }
-  return NextResponse.json({ projects: listUserProjects(user.id) });
+  return NextResponse.json({ projects: await listUserProjects(user.id) });
 }
 
 export async function POST(req: NextRequest) {
@@ -35,8 +43,34 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const ext = EXT_MAP.get(file.type);
+    if (!ext) {
+      return NextResponse.json(
+        { error: "Format d’image non supporté. Utilisez JPEG, PNG ou WebP." },
+        { status: 400 }
+      );
+    }
     const buffer = Buffer.from(await file.arrayBuffer());
-    const saved = saveUploadedImage(buffer, file.type, "uploads");
+    if (buffer.length > MAX_IMAGE_BYTES) {
+      return NextResponse.json(
+        { error: "L’image dépasse la taille maximale autorisée (10 Mo)." },
+        { status: 400 }
+      );
+    }
+    if (!validateImageMagicBytes(buffer, file.type)) {
+      return NextResponse.json(
+        { error: "Le fichier ne correspond pas à une image valide." },
+        { status: 400 }
+      );
+    }
+
+    const relPath = `uploads/${crypto.randomUUID()}${ext}`;
+    await persistMedia({
+      relPath,
+      userId: user.id,
+      mimeType: file.type,
+      buffer,
+    });
 
     const projectId = newId("prj");
     const ts = nowIso();
@@ -58,40 +92,41 @@ export async function POST(req: NextRequest) {
         ? brandColorRaw
         : "#7C3AED";
 
-    const db = getDb();
-    // Lookup default brand for user
-    const defaultBrand = db
-      .prepare(`SELECT id, primary_color, name FROM brands WHERE user_id = ? AND is_default = 1 LIMIT 1`)
-      .get(user.id) as { id: string; primary_color: string; name: string } | undefined;
+    const defaultBrand = await dbGet<{ id: string; primary_color: string; name: string }>(
+      `SELECT id, primary_color, name FROM brands WHERE user_id = ? AND is_default = ? LIMIT 1`,
+      [user.id, true]
+    );
 
-    db.prepare(
+    await dbRun(
       `INSERT INTO projects (
         id, user_id, brand_id, title, status, image_path, image_original_name, image_mime,
         user_brand, duration_seconds, style, language, aspect_ratio, brand_color,
         video_watermark, generation_mode, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'uploaded', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo', ?, ?)`
-    ).run(
-      projectId,
-      user.id,
-      defaultBrand?.id ?? null,
-      cleanedTitle,
-      saved.relativePath,
-      file.name.slice(0, 200),
-      file.type,
-      defaultBrand?.name ?? null,
-      durationSeconds,
-      style,
-      language,
-      aspectRatio,
-      brandColor || defaultBrand?.primary_color || "#7C3AED",
-      user.plan === "free" ? 1 : 0,
-      ts,
-      ts
+      ) VALUES (?, ?, ?, ?, 'uploaded', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo', ?, ?)`,
+      [
+        projectId,
+        user.id,
+        defaultBrand?.id ?? null,
+        cleanedTitle,
+        relPath,
+        file.name.slice(0, 200),
+        file.type,
+        defaultBrand?.name ?? null,
+        durationSeconds,
+        style,
+        language,
+        aspectRatio,
+        brandColor || defaultBrand?.primary_color || "#7C3AED",
+        user.plan === "free",
+        ts,
+        ts,
+      ]
     );
 
-    const project = getUserProject(projectId, user.id);
+    const project = await getUserProject(projectId, user.id);
     return NextResponse.json({ project }, { status: 201 });
   } catch (err) {
+    console.error("CREATE PROJECT ERROR:", err);
     const message =
       err instanceof Error ? err.message : "Erreur lors de l’import de la photo.";
     return NextResponse.json({ error: message }, { status: 400 });

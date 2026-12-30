@@ -1,4 +1,4 @@
-import { getDb, newId, nowIso } from "./db";
+import { dbGet, dbRun, newId, nowIso } from "./db";
 
 export interface ChargeResult {
   charged: boolean;
@@ -10,115 +10,104 @@ export interface ChargeResult {
  * Atomic, idempotent credit deduction.
  * Prevents double-charging if a client retries the same request.
  */
-export function chargeCredits(params: {
+export async function chargeCredits(params: {
   userId: string;
   projectId?: string | null;
   jobId?: string | null;
   amount: number;
   reason: string;
   idempotencyKey: string;
-}): ChargeResult {
+}): Promise<ChargeResult> {
   const { userId, projectId = null, jobId = null, amount, reason, idempotencyKey } = params;
   if (amount <= 0) {
-    const db = getDb();
-    const user = db.prepare(`SELECT credits_balance FROM users WHERE id = ?`).get(userId) as
-      | { credits_balance: number }
-      | undefined;
-    return { charged: false, alreadyCharged: false, balanceAfter: user?.credits_balance ?? 0 };
+    const user = await dbGet<{ credits_balance: number }>(
+      `SELECT credits_balance FROM users WHERE id = ?`,
+      [userId]
+    );
+    return {
+      charged: false,
+      alreadyCharged: false,
+      balanceAfter: Number(user?.credits_balance ?? 0),
+    };
   }
 
-  const db = getDb();
-  const existing = db
-    .prepare(`SELECT balance_after FROM credit_ledger WHERE idempotency_key = ?`)
-    .get(idempotencyKey) as { balance_after: number } | undefined;
-
+  const existing = await dbGet<{ balance_after: number }>(
+    `SELECT balance_after FROM credit_ledger WHERE idempotency_key = ?`,
+    [idempotencyKey]
+  );
   if (existing) {
     return {
       charged: false,
       alreadyCharged: true,
-      balanceAfter: existing.balance_after,
+      balanceAfter: Number(existing.balance_after),
     };
   }
 
-  const updated = db
-    .prepare(
-      `UPDATE users
-       SET credits_balance = credits_balance - ?, updated_at = ?
-       WHERE id = ? AND credits_balance >= ?`
-    )
-    .run(amount, nowIso(), userId, amount);
+  const updated = await dbRun(
+    `UPDATE users
+     SET credits_balance = credits_balance - ?, updated_at = ?
+     WHERE id = ? AND credits_balance >= ?`,
+    [amount, nowIso(), userId, amount]
+  );
 
   if (updated.changes === 0) {
     throw new Error("Crédits insuffisants pour lancer cette génération.");
   }
 
-  const user = db.prepare(`SELECT credits_balance FROM users WHERE id = ?`).get(userId) as {
-    credits_balance: number;
-  };
+  const user = await dbGet<{ credits_balance: number }>(
+    `SELECT credits_balance FROM users WHERE id = ?`,
+    [userId]
+  );
+  const balanceAfter = Number(user?.credits_balance ?? 0);
 
-  db.prepare(
+  await dbRun(
     `INSERT INTO credit_ledger (id, user_id, project_id, job_id, amount, reason, idempotency_key, balance_after, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    newId("led"),
-    userId,
-    projectId,
-    jobId,
-    -amount,
-    reason,
-    idempotencyKey,
-    user.credits_balance,
-    nowIso()
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [newId("led"), userId, projectId, jobId, -amount, reason, idempotencyKey, balanceAfter, nowIso()]
   );
 
   return {
     charged: true,
     alreadyCharged: false,
-    balanceAfter: user.credits_balance,
+    balanceAfter,
   };
 }
 
 /**
  * Atomic, idempotent credit refund/grant.
  */
-export function grantCredits(params: {
+export async function grantCredits(params: {
   userId: string;
   projectId?: string | null;
   jobId?: string | null;
   amount: number;
   reason: string;
   idempotencyKey: string;
-}): number {
+}): Promise<number> {
   const { userId, projectId = null, jobId = null, amount, reason, idempotencyKey } = params;
-  const db = getDb();
 
-  const existing = db
-    .prepare(`SELECT balance_after FROM credit_ledger WHERE idempotency_key = ?`)
-    .get(idempotencyKey) as { balance_after: number } | undefined;
-  if (existing) return existing.balance_after;
+  const existing = await dbGet<{ balance_after: number }>(
+    `SELECT balance_after FROM credit_ledger WHERE idempotency_key = ?`,
+    [idempotencyKey]
+  );
+  if (existing) return Number(existing.balance_after);
 
-  db.prepare(
-    `UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?`
-  ).run(amount, nowIso(), userId);
-
-  const user = db.prepare(`SELECT credits_balance FROM users WHERE id = ?`).get(userId) as {
-    credits_balance: number;
-  };
-
-  db.prepare(
-    `INSERT INTO credit_ledger (id, user_id, project_id, job_id, amount, reason, idempotency_key, balance_after, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    newId("led"),
-    userId,
-    projectId,
-    jobId,
-    amount,
-    reason,
-    idempotencyKey,
-    user.credits_balance,
-    nowIso()
+  await dbRun(
+    `UPDATE users SET credits_balance = credits_balance + ?, updated_at = ? WHERE id = ?`,
+    [amount, nowIso(), userId]
   );
 
-  return user.credits_balance;
+  const user = await dbGet<{ credits_balance: number }>(
+    `SELECT credits_balance FROM users WHERE id = ?`,
+    [userId]
+  );
+  const balanceAfter = Number(user?.credits_balance ?? 0);
+
+  await dbRun(
+    `INSERT INTO credit_ledger (id, user_id, project_id, job_id, amount, reason, idempotency_key, balance_after, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [newId("led"), userId, projectId, jobId, amount, reason, idempotencyKey, balanceAfter, nowIso()]
+  );
+
+  return balanceAfter;
 }

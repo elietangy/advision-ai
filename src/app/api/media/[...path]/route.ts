@@ -1,17 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import fs from "node:fs";
 import path from "node:path";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb } from "@/lib/db";
-import { resolveSafeStoragePath } from "@/lib/storage";
-
-const CONTENT_TYPES: Record<string, string> = {
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".png": "image/png",
-  ".webp": "image/webp",
-  ".mp4": "video/mp4",
-};
+import { dbGet } from "@/lib/db";
+import { loadMedia } from "@/lib/media-store";
 
 export async function GET(
   req: NextRequest,
@@ -30,21 +21,19 @@ export async function GET(
   const relPath = segments.join("/");
   const bucket = segments[0];
 
-  // Enforce strict per-user isolation on media files
-  const db = getDb();
   if (bucket === "uploads" || bucket === "videos") {
-    const owned = db
-      .prepare(
-        `SELECT id FROM projects WHERE user_id = ? AND (image_path = ? OR video_path = ?)`
-      )
-      .get(user.id, relPath, relPath) as { id: string } | undefined;
+    const owned = await dbGet<{ id: string }>(
+      `SELECT id FROM projects WHERE user_id = ? AND (image_path = ? OR video_path = ?)`,
+      [user.id, relPath, relPath]
+    );
     if (!owned) {
       return NextResponse.json({ error: "Accès refusé." }, { status: 403 });
     }
   } else if (bucket === "logos") {
-    const owned = db
-      .prepare(`SELECT id FROM brands WHERE user_id = ? AND logo_url LIKE ?`)
-      .get(user.id, `%${relPath}`) as { id: string } | undefined;
+    const owned = await dbGet<{ id: string }>(
+      `SELECT id FROM brands WHERE user_id = ? AND logo_url LIKE ?`,
+      [user.id, `%${relPath}`]
+    );
     if (!owned) {
       return NextResponse.json({ error: "Accès refusé." }, { status: 403 });
     }
@@ -52,24 +41,20 @@ export async function GET(
     return NextResponse.json({ error: "Dossier non autorisé." }, { status: 403 });
   }
 
-  const absPath = resolveSafeStoragePath(relPath);
-  if (!absPath || !fs.existsSync(absPath)) {
+  const media = await loadMedia({ relPath, userId: user.id });
+  if (!media) {
     return NextResponse.json({ error: "Fichier introuvable." }, { status: 404 });
   }
 
-  const ext = path.extname(absPath).toLowerCase();
-  const contentType = CONTENT_TYPES[ext] || "application/octet-stream";
-  const fileBuffer = fs.readFileSync(absPath);
   const download = req.nextUrl.searchParams.get("download") === "1";
-
   const headers: Record<string, string> = {
-    "Content-Type": contentType,
-    "Content-Length": String(fileBuffer.length),
+    "Content-Type": media.mimeType,
+    "Content-Length": String(media.buffer.length),
     "Cache-Control": "private, max-age=3600",
   };
   if (download) {
-    headers["Content-Disposition"] = `attachment; filename="${path.basename(absPath)}"`;
+    headers["Content-Disposition"] = `attachment; filename="${path.basename(relPath)}"`;
   }
 
-  return new NextResponse(fileBuffer, { status: 200, headers });
+  return new NextResponse(new Uint8Array(media.buffer), { status: 200, headers });
 }

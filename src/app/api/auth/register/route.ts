@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getDb, newId, nowIso } from "@/lib/db";
+import { dbGet, dbRun, newId, nowIso } from "@/lib/db";
 import {
   createSession,
   hashPassword,
@@ -32,11 +32,11 @@ export async function POST(req: NextRequest) {
 
     const email = parsed.data.email.trim().toLowerCase();
     const fullName = parsed.data.fullName.trim();
-    const db = getDb();
 
-    const existing = db
-      .prepare(`SELECT id FROM users WHERE email = ?`)
-      .get(email) as { id: string } | undefined;
+    const existing = await dbGet<{ id: string }>(
+      `SELECT id FROM users WHERE email = ?`,
+      [email]
+    );
     if (existing) {
       return NextResponse.json(
         { error: "Un compte existe déjà avec cette adresse e-mail." },
@@ -49,32 +49,29 @@ export async function POST(req: NextRequest) {
     const passwordHash = hashPassword(parsed.data.password);
     const initialCredits = PLANS.free.monthlyCredits;
 
-    db.prepare(
+    await dbRun(
       `INSERT INTO users (id, email, password_hash, full_name, role, plan, credits_balance, subscription_status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'user', 'free', 0, 'inactive', ?, ?)`
-    ).run(userId, email, passwordHash, fullName, ts, ts);
+       VALUES (?, ?, ?, ?, 'user', 'free', 0, 'inactive', ?, ?)`,
+      [userId, email, passwordHash, fullName, ts, ts]
+    );
 
-    grantCredits({
+    await grantCredits({
       userId,
       amount: initialCredits,
       reason: "Crédits de bienvenue (offre Gratuit)",
       idempotencyKey: `welcome:${userId}`,
     });
 
-    // Create default brand profile
-    db.prepare(
+    await dbRun(
       `INSERT INTO brands (id, user_id, name, primary_color, secondary_color, default_language, default_tone, is_default, created_at, updated_at)
-       VALUES (?, ?, ?, '#7C3AED', '#3B82F6', 'fr', 'dynamique', 1, ?, ?)`
-    ).run(newId("brd"), userId, `Boutique de ${fullName.split(" ")[0]}`, ts, ts);
+       VALUES (?, ?, ?, '#7C3AED', '#3B82F6', 'fr', 'dynamique', ?, ?, ?)`,
+      [newId("brd"), userId, `Boutique de ${fullName.split(" ")[0]}`, true, ts, ts]
+    );
 
-    const session = createSession(userId);
+    const session = await createSession(userId);
     await setSessionCookie(session.token, session.expiresAt);
 
-    const userRow = db
-      .prepare(
-        `SELECT id, email, full_name, role, plan, credits_balance, subscription_status, created_at FROM users WHERE id = ?`
-      )
-      .get(userId) as {
+    const userRow = await dbGet<{
       id: string;
       email: string;
       full_name: string;
@@ -83,9 +80,12 @@ export async function POST(req: NextRequest) {
       credits_balance: number;
       subscription_status: string;
       created_at: string;
-    };
+    }>(
+      `SELECT id, email, full_name, role, plan, credits_balance, subscription_status, created_at FROM users WHERE id = ?`,
+      [userId]
+    );
 
-    return NextResponse.json({ user: mapUserRow(userRow) }, { status: 201 });
+    return NextResponse.json({ user: userRow ? mapUserRow(userRow) : null }, { status: 201 });
   } catch (err) {
     console.error("REGISTER ERROR:", err);
     return NextResponse.json(

@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb, nowIso } from "@/lib/db";
+import { dbAll, dbRun, nowIso } from "@/lib/db";
 import { getUserProject, getUserProjectRaw } from "@/lib/projects";
-import { deleteStorageFile } from "@/lib/storage";
+import { removeMedia } from "@/lib/media-store";
 
 const patchSchema = z.object({
   title: z.string().min(1).max(120).optional(),
@@ -37,19 +37,17 @@ export async function GET(
     return NextResponse.json({ error: "Authentification requise." }, { status: 401 });
   }
   const { id } = await context.params;
-  const project = getUserProject(id, user.id);
+  const project = await getUserProject(id, user.id);
   if (!project) {
     return NextResponse.json({ error: "Projet introuvable." }, { status: 404 });
   }
 
-  const db = getDb();
-  const jobs = db
-    .prepare(
-      `SELECT id, job_type, status, provider, credits_cost, credits_charged, credits_refunded,
-              progress, current_step, step_logs_json, error_message, started_at, completed_at, created_at
-       FROM generation_jobs WHERE project_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 20`
-    )
-    .all(id, user.id);
+  const jobs = await dbAll(
+    `SELECT id, job_type, status, provider, credits_cost, credits_charged, credits_refunded,
+            progress, current_step, step_logs_json, error_message, started_at, completed_at, created_at
+     FROM generation_jobs WHERE project_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 20`,
+    [id, user.id]
+  );
 
   return NextResponse.json({ project, jobs });
 }
@@ -63,7 +61,7 @@ export async function PATCH(
     return NextResponse.json({ error: "Authentification requise." }, { status: 401 });
   }
   const { id } = await context.params;
-  const existing = getUserProjectRaw(id, user.id);
+  const existing = await getUserProjectRaw(id, user.id);
   if (!existing) {
     return NextResponse.json({ error: "Projet introuvable." }, { status: 404 });
   }
@@ -118,13 +116,13 @@ export async function PATCH(
       updates.push("updated_at = ?");
       values.push(nowIso());
       values.push(id, user.id);
-      const db = getDb();
-      db.prepare(
-        `UPDATE projects SET ${updates.join(", ")} WHERE id = ? AND user_id = ?`
-      ).run(...values);
+      await dbRun(
+        `UPDATE projects SET ${updates.join(", ")} WHERE id = ? AND user_id = ?`,
+        values
+      );
     }
 
-    return NextResponse.json({ project: getUserProject(id, user.id) });
+    return NextResponse.json({ project: await getUserProject(id, user.id) });
   } catch (err) {
     console.error("PATCH PROJECT ERROR:", err);
     return NextResponse.json(
@@ -143,16 +141,14 @@ export async function DELETE(
     return NextResponse.json({ error: "Authentification requise." }, { status: 401 });
   }
   const { id } = await context.params;
-  const existing = getUserProjectRaw(id, user.id);
+  const existing = await getUserProjectRaw(id, user.id);
   if (!existing) {
     return NextResponse.json({ error: "Projet introuvable." }, { status: 404 });
   }
 
-  deleteStorageFile(existing.image_path);
-  deleteStorageFile(existing.video_path);
-
-  const db = getDb();
-  db.prepare(`DELETE FROM projects WHERE id = ? AND user_id = ?`).run(id, user.id);
+  await removeMedia(existing.image_path, user.id);
+  await removeMedia(existing.video_path, user.id);
+  await dbRun(`DELETE FROM projects WHERE id = ? AND user_id = ?`, [id, user.id]);
 
   return NextResponse.json({ ok: true });
 }

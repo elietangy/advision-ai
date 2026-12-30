@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getDb } from "@/lib/db";
+import { dbGet } from "@/lib/db";
 import {
   createSession,
   mapUserRow,
@@ -25,25 +25,21 @@ export async function POST(req: NextRequest) {
     }
 
     const email = parsed.data.email.trim().toLowerCase();
-    const db = getDb();
-    const userRow = db
-      .prepare(
-        `SELECT id, email, password_hash, full_name, role, plan, credits_balance, subscription_status, created_at
-         FROM users WHERE email = ?`
-      )
-      .get(email) as
-      | {
-          id: string;
-          email: string;
-          password_hash: string;
-          full_name: string;
-          role: string;
-          plan: "free" | "pro" | "business";
-          credits_balance: number;
-          subscription_status: string;
-          created_at: string;
-        }
-      | undefined;
+    const userRow = await dbGet<{
+      id: string;
+      email: string;
+      password_hash: string;
+      full_name: string;
+      role: string;
+      plan: "free" | "pro" | "business";
+      credits_balance: number;
+      subscription_status: string;
+      created_at: string;
+    }>(
+      `SELECT id, email, password_hash, full_name, role, plan, credits_balance, subscription_status, created_at
+       FROM users WHERE email = ?`,
+      [email]
+    );
 
     if (!userRow || !verifyPassword(parsed.data.password, userRow.password_hash)) {
       return NextResponse.json(
@@ -52,7 +48,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const session = createSession(userRow.id);
+    const session = await createSession(userRow.id);
     await setSessionCookie(session.token, session.expiresAt);
 
     return NextResponse.json({ user: mapUserRow(userRow) });

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { clearSessionCookie, getCurrentUser, getMonthlyScriptCount } from "@/lib/auth";
-import { getDb } from "@/lib/db";
+import { dbAll, dbGet } from "@/lib/db";
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -8,29 +8,27 @@ export async function GET() {
     return NextResponse.json({ user: null }, { status: 401 });
   }
 
-  const db = getDb();
-  const projectCount = (
-    db.prepare(`SELECT COUNT(*) as cnt FROM projects WHERE user_id = ?`).get(user.id) as {
-      cnt: number;
-    }
-  ).cnt;
-  const videoCount = (
-    db
-      .prepare(
-        `SELECT COUNT(*) as cnt FROM projects WHERE user_id = ? AND video_path IS NOT NULL`
-      )
-      .get(user.id) as { cnt: number }
-  ).cnt;
-  const scriptsThisMonth = getMonthlyScriptCount(user.id);
-  const ledger = db
-    .prepare(
-      `SELECT id, amount, reason, balance_after, created_at FROM credit_ledger WHERE user_id = ? ORDER BY created_at DESC LIMIT 20`
-    )
-    .all(user.id);
+  const projectRow = await dbGet<{ cnt: number | string }>(
+    `SELECT COUNT(*) as cnt FROM projects WHERE user_id = ?`,
+    [user.id]
+  );
+  const videoRow = await dbGet<{ cnt: number | string }>(
+    `SELECT COUNT(*) as cnt FROM projects WHERE user_id = ? AND video_path IS NOT NULL`,
+    [user.id]
+  );
+  const scriptsThisMonth = await getMonthlyScriptCount(user.id);
+  const ledger = await dbAll(
+    `SELECT id, amount, reason, balance_after, created_at FROM credit_ledger WHERE user_id = ? ORDER BY created_at DESC LIMIT 20`,
+    [user.id]
+  );
 
   return NextResponse.json({
     user,
-    stats: { projectCount, videoCount, scriptsThisMonth },
+    stats: {
+      projectCount: Number(projectRow?.cnt ?? 0),
+      videoCount: Number(videoRow?.cnt ?? 0),
+      scriptsThisMonth,
+    },
     ledger,
   });
 }

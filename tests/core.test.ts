@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { hashPassword, verifyPassword } from "../src/lib/auth";
-import { getDb, newId, nowIso } from "../src/lib/db";
+import { dbRun, newId, nowIso } from "../src/lib/db";
 import { chargeCredits, grantCredits } from "../src/lib/credits";
 import { validateImageMagicBytes } from "../src/lib/storage";
 import { generateAdScript } from "../src/lib/ai/script-generator";
@@ -25,15 +25,15 @@ async function main() {
   console.log("✔ Image magic-byte validation OK");
 
   // 3. Atomic & idempotent credit charging (anti-double debit)
-  const db = getDb();
   const userId = newId("usr_test");
   const ts = nowIso();
-  db.prepare(
+  await dbRun(
     `INSERT INTO users (id, email, password_hash, full_name, role, plan, credits_balance, created_at, updated_at)
-     VALUES (?, ?, ?, 'Test User', 'user', 'free', 0, ?, ?)`
-  ).run(userId, `${userId}@test.local`, hash, ts, ts);
+     VALUES (?, ?, ?, 'Test User', 'user', 'free', 0, ?, ?)`,
+    [userId, `${userId}@test.local`, hash, ts, ts]
+  );
 
-  const bal1 = grantCredits({
+  const bal1 = await grantCredits({
     userId,
     amount: 20,
     reason: "Test grant",
@@ -42,7 +42,7 @@ async function main() {
   assert.equal(bal1, 20);
 
   const chargeKey = `charge:test:${userId}`;
-  const c1 = chargeCredits({
+  const c1 = await chargeCredits({
     userId,
     amount: 5,
     reason: "Test render",
@@ -52,7 +52,7 @@ async function main() {
   assert.equal(c1.balanceAfter, 15);
 
   // Replay same key -> must NOT double-charge!
-  const c2 = chargeCredits({
+  const c2 = await chargeCredits({
     userId,
     amount: 5,
     reason: "Test render retry",
@@ -63,7 +63,7 @@ async function main() {
   assert.equal(c2.balanceAfter, 15);
 
   // Refund
-  const balRefund = grantCredits({
+  const balRefund = await grantCredits({
     userId,
     amount: 5,
     reason: "Test refund",
@@ -72,10 +72,10 @@ async function main() {
   assert.equal(balRefund, 20);
 
   // Cleanup test user
-  db.prepare(`DELETE FROM users WHERE id = ?`).run(userId);
+  await dbRun(`DELETE FROM users WHERE id = ?`, [userId]);
   console.log("✔ Idempotent credit ledger (no double debit + refund) OK");
 
-  // 4. Script generation (demo fallback when no API key)
+  // 4. Script generation
   const script = await generateAdScript({
     productName: "Sérum Éclat",
     category: "Beauté",
