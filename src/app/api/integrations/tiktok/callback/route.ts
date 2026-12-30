@@ -24,14 +24,16 @@ export async function GET(req: NextRequest) {
 
   const cookieStore = await cookies();
   const expectedState = cookieStore.get("tiktok_oauth_state")?.value;
+  const codeVerifier = cookieStore.get("tiktok_code_verifier")?.value;
   cookieStore.set("tiktok_oauth_state", "", { path: "/", maxAge: 0 });
+  cookieStore.set("tiktok_code_verifier", "", { path: "/", maxAge: 0 });
 
   if (!expectedState || state !== expectedState) {
     return NextResponse.redirect(`${appUrl}/settings?tiktok=error&reason=invalid_state`);
   }
 
   try {
-    const token = await exchangeTikTokCode(code);
+    const token = await exchangeTikTokCode(code, codeVerifier);
     const displayName = await fetchTikTokDisplayName(token.accessToken);
 
     await dbRun(

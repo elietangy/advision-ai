@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getCurrentUser } from "@/lib/auth";
-import { buildTikTokAuthUrl, getTikTokConfig } from "@/lib/tiktok";
+import { buildTikTokAuthUrl, generatePkcePair, getTikTokConfig } from "@/lib/tiktok";
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -18,6 +18,7 @@ export async function GET() {
   }
 
   const state = crypto.randomBytes(16).toString("hex");
+  const { codeVerifier, codeChallenge } = generatePkcePair();
   const cookieStore = await cookies();
   cookieStore.set("tiktok_oauth_state", state, {
     httpOnly: true,
@@ -26,6 +27,13 @@ export async function GET() {
     path: "/",
     maxAge: 600,
   });
+  cookieStore.set("tiktok_code_verifier", codeVerifier, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 600,
+  });
 
-  return NextResponse.redirect(buildTikTokAuthUrl(state));
+  return NextResponse.redirect(buildTikTokAuthUrl(state, codeChallenge));
 }

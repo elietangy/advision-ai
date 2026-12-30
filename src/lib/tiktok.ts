@@ -1,7 +1,18 @@
+import crypto from "node:crypto";
+
 /**
- * Official TikTok Content Posting API helper (OAuth 2.0 + FILE_UPLOAD direct post).
+ * Official TikTok Content Posting API helper (OAuth 2.0 + PKCE + FILE_UPLOAD direct post).
  * Docs: https://developers.tiktok.com/doc/content-posting-api-get-started
  */
+
+export function generatePkcePair(): { codeVerifier: string; codeChallenge: string } {
+  const codeVerifier = crypto.randomBytes(32).toString("base64url");
+  const codeChallenge = crypto
+    .createHash("sha256")
+    .update(codeVerifier)
+    .digest("base64url");
+  return { codeVerifier, codeChallenge };
+}
 
 export function getTikTokConfig() {
   const clientKey = process.env.TIKTOK_CLIENT_KEY?.trim() || "";
@@ -17,7 +28,7 @@ export function getTikTokConfig() {
   };
 }
 
-export function buildTikTokAuthUrl(state: string): string {
+export function buildTikTokAuthUrl(state: string, codeChallenge: string): string {
   const cfg = getTikTokConfig();
   const params = new URLSearchParams({
     client_key: cfg.clientKey,
@@ -25,11 +36,16 @@ export function buildTikTokAuthUrl(state: string): string {
     response_type: "code",
     redirect_uri: cfg.redirectUri,
     state,
+    code_challenge: codeChallenge,
+    code_challenge_method: "S256",
   });
   return `https://www.tiktok.com/v2/auth/authorize/?${params.toString()}`;
 }
 
-export async function exchangeTikTokCode(code: string): Promise<{
+export async function exchangeTikTokCode(
+  code: string,
+  codeVerifier?: string
+): Promise<{
   openId: string;
   accessToken: string;
   refreshToken: string;
@@ -37,16 +53,20 @@ export async function exchangeTikTokCode(code: string): Promise<{
   scope: string;
 }> {
   const cfg = getTikTokConfig();
+  const form = new URLSearchParams({
+    client_key: cfg.clientKey,
+    client_secret: cfg.clientSecret,
+    code,
+    grant_type: "authorization_code",
+    redirect_uri: cfg.redirectUri,
+  });
+  if (codeVerifier) {
+    form.set("code_verifier", codeVerifier);
+  }
   const res = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_key: cfg.clientKey,
-      client_secret: cfg.clientSecret,
-      code,
-      grant_type: "authorization_code",
-      redirect_uri: cfg.redirectUri,
-    }),
+    body: form,
   });
 
   const data = (await res.json()) as {
