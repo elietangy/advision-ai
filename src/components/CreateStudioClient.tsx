@@ -15,6 +15,69 @@ import {
 import { AD_STYLES } from "@/lib/plans";
 import type { AspectRatio, DurationSeconds, LanguageCode, AdStyle } from "@/lib/types";
 
+const PENDING_PHOTO_KEY = "advision_pending_photo_v1";
+
+function dataUrlToFile(dataUrl: string, filename: string): File {
+  const [header, b64] = dataUrl.split(",");
+  const mimeMatch = header?.match(/data:([^;]+)/);
+  const mime = mimeMatch?.[1] || "image/jpeg";
+  const bin = atob(b64 || "");
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new File([bytes], filename, { type: mime });
+}
+
+async function normalizeImageToJpeg(rawFile: File): Promise<{ file: File; dataUrl: string }> {
+  const readAsDataUrl = (f: Blob) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error("Impossible de lire la photo."));
+      reader.readAsDataURL(f);
+    });
+
+  // Always decode via Image + Canvas to auto-orient, support HEIC/large camera shots, and shrink below Netlify 6MB limit
+  try {
+    const srcUrl = URL.createObjectURL(rawFile);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Format image non lisible par le navigateur."));
+      el.src = srcUrl;
+    });
+    URL.revokeObjectURL(srcUrl);
+
+    const maxDim = 1440;
+    let { width, height } = img;
+    if (width > maxDim || height > maxDim) {
+      const scale = Math.min(maxDim / width, maxDim / height);
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas indisponible.");
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
+    const baseName = rawFile.name.replace(/\.[a-zA-Z0-9]+$/, "") || "produit";
+    return {
+      file: dataUrlToFile(dataUrl, `${baseName}.jpg`),
+      dataUrl,
+    };
+  } catch {
+    // Fallback for already valid JPEG/PNG/WebP if canvas decode fails
+    if (["image/jpeg", "image/png", "image/webp"].includes(rawFile.type) && rawFile.size <= 5 * 1024 * 1024) {
+      const dataUrl = await readAsDataUrl(rawFile);
+      return { file: rawFile, dataUrl };
+    }
+    throw new Error("Format non supporté ou image trop lourde. Utilisez JPEG, PNG ou WebP.");
+  }
+}
+
 export function CreateStudioClient() {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -23,6 +86,7 @@ export function CreateStudioClient() {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [processingPhoto, setProcessingPhoto] = useState(false);
 
   const [title, setTitle] = useState("");
   const [durationSeconds, setDurationSeconds] = useState<DurationSeconds>(15);
@@ -35,23 +99,51 @@ export function CreateStudioClient() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  function selectFile(f: File | null) {
+  // Restore photo if mobile browser suspended/reloaded tab after taking a camera shot
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(PENDING_PHOTO_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { dataUrl: string; name: string };
+        if (parsed.dataUrl) {
+          setFile(dataUrlToFile(parsed.dataUrl, parsed.name || "produit.jpg"));
+          setPreviewUrl(parsed.dataUrl);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  async function selectFile(f: File | null) {
     if (!f) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(f.type)) {
-      setError("Format non supporté. Utilisez une image JPEG, PNG ou WebP.");
-      return;
-    }
-    if (f.size > 10 * 1024 * 1024) {
-      setError("L’image dépasse 10 Mo.");
-      return;
-    }
     setError(null);
-    setFile(f);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(URL.createObjectURL(f));
-    if (!title) {
-      const cleaned = f.name.replace(/\.[a-zA-Z0-9]+$/, "").replace(/[-_]+/g, " ").trim();
-      if (cleaned && cleaned !== "image") setTitle(cleaned.slice(0, 60));
+    setProcessingPhoto(true);
+    try {
+      const { file: normalized, dataUrl } = await normalizeImageToJpeg(f);
+      setFile(normalized);
+      setPreviewUrl(dataUrl);
+      try {
+        sessionStorage.setItem(
+          PENDING_PHOTO_KEY,
+          JSON.stringify({ dataUrl, name: normalized.name })
+        );
+      } catch {
+        // ignore quota errors if image is large
+      }
+      setTitle((prev) => {
+        if (prev) return prev;
+        const cleaned = f.name.replace(/\.[a-zA-Z0-9]+$/, "").replace(/[-_]+/g, " ").trim();
+        return cleaned && cleaned !== "image" ? cleaned.slice(0, 60) : prev;
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Impossible de traiter cette photo. Réessayez avec une image JPEG, PNG ou WebP."
+      );
+    } finally {
+      setProcessingPhoto(false);
     }
   }
 
@@ -128,6 +220,11 @@ export function CreateStudioClient() {
       }
 
       const projectId = createData.project.id as string;
+      try {
+        sessionStorage.removeItem(PENDING_PHOTO_KEY);
+      } catch {
+        // ignore
+      }
 
       setStatusMessage("2/3 — Analyse de la photo produit...");
       await fetch(`/api/projects/${projectId}/analyze`, { method: "POST" });
@@ -180,8 +277,12 @@ export function CreateStudioClient() {
                 type="button"
                 onClick={() => {
                   setFile(null);
-                  if (previewUrl) URL.revokeObjectURL(previewUrl);
                   setPreviewUrl(null);
+                  try {
+                    sessionStorage.removeItem(PENDING_PHOTO_KEY);
+                  } catch {
+                    // ignore
+                  }
                 }}
                 className="absolute -right-3 -top-3 flex h-9 w-9 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg hover:bg-rose-500"
                 aria-label="Retirer l’image"
@@ -239,9 +340,13 @@ export function CreateStudioClient() {
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/*"
             className="hidden"
-            onChange={(e) => selectFile(e.target.files?.[0] ?? null)}
+            onChange={(e) => {
+              const f = e.target.files?.[0] ?? null;
+              e.target.value = "";
+              void selectFile(f);
+            }}
           />
           <input
             ref={cameraInputRef}
@@ -249,9 +354,19 @@ export function CreateStudioClient() {
             accept="image/*"
             capture="environment"
             className="hidden"
-            onChange={(e) => selectFile(e.target.files?.[0] ?? null)}
+            onChange={(e) => {
+              const f = e.target.files?.[0] ?? null;
+              e.target.value = "";
+              void selectFile(f);
+            }}
           />
         </div>
+        {processingPhoto && (
+          <p className="mt-2 flex items-center justify-center gap-2 text-xs text-violet-300">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Optimisation de la photo en cours...
+          </p>
+        )}
       </div>
 
       {/* Right: Ad settings */}
